@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 from contextlib import closing
 import hashlib
+import os
 import secrets
 import threading
 import time
@@ -16,6 +17,10 @@ IDLE = 30 * 60
 LIFETIME = 8 * 3600
 WINDOW = 60
 MAX_FAILURES = 5
+ALLOWED_HOSTS = {
+    host.strip() for host in os.getenv('ALLOWED_HOSTS', 'panel.csproject.org').split(',')
+    if host.strip()
+}
 
 
 AUTH = WEB.parent / 'admin_auth.sqlite3'
@@ -120,7 +125,10 @@ class AdminHandler(BaseHTTPRequestHandler):
 
     def valid_host(self):
         port = self.server.server_port
-        return self.headers.get_all('Host', []) in ([f'127.0.0.1:{port}'], [f'localhost:{port}'])
+        hosts = self.headers.get_all('Host', [])
+        return hosts in ([f'127.0.0.1:{port}'], [f'localhost:{port}']) or (
+            len(hosts) == 1 and hosts[0] in ALLOWED_HOSTS
+        )
 
     def token(self):
         try:
@@ -144,6 +152,8 @@ class AdminHandler(BaseHTTPRequestHandler):
 
     def set_cookie(self, token):
         cookie = f'{self.server.cookie}={token}; HttpOnly; SameSite=Strict; Path=/'
+        if self.headers.get('X-Forwarded-Proto') == 'https':
+            cookie += '; Secure'
         self.send_header('Set-Cookie', cookie if token else cookie + '; Max-Age=0')
 
     def redirect(self, token=''):
@@ -168,7 +178,8 @@ class AdminHandler(BaseHTTPRequestHandler):
         token = self.token()
         if self.path != '/login' and not self.server.authenticated(token):
             return self.jout({'error': 'Login required'}, 401)
-        if self.headers.get_all('Origin', []) != ['http://' + self.headers['Host']]:
+        host = self.headers.get('Host', '')
+        if self.headers.get_all('Origin', []) not in ([f'http://{host}'], [f'https://{host}']):
             return self.send_error(403)
         if self.path == '/logout':
             with self.server.lock:
