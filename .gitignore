@@ -1,0 +1,5 @@
+__pycache__/
+.env
+.env.*.tmp
+app/votes.sqlite3*
+app/admin_auth.sqlite3*
