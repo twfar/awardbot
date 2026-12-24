@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Вход · Голос премии</title>
+  <link rel="icon" href="data:,">
+  <style>
+    * {box-sizing:border-box}
+    body {margin:0;display:grid;place-items:center;min-height:100vh;padding:16px;background:#103831;color:#192f2b;font:16px/1.5 system-ui,sans-serif}
+    form {width:min(100%,420px);min-width:0;padding:clamp(22px,5vw,38px);border-radius:22px;background:#f8faf8;box-shadow:0 20px 70px #00171255}
+    svg {display:block;margin-bottom:24px}
+    h1 {font-size:28px;line-height:1.2;margin:0;letter-spacing:-.04em}
+    p {margin:12px 0 24px;color:#4d625c}
+    label,button {font-weight:600}
+    input,button {width:100%;border:1px solid #a7bcb6;border-radius:11px;padding:13px;font:inherit;margin-top:8px}
+    button {background:#09634e;color:white;cursor:pointer;font-weight:600;border:none;margin-top:20px}
+    button:hover {background:#103831}
+    :focus-visible {outline:3px solid #2487c5;outline-offset:2px}
+    [role=alert] {color:#a12f24;font-size:14px;margin:14px 0 0}
+    [role=alert]:empty {display:none}
+  </style>
+</head>
+<body>
+  <form method="post" action="/login">
+    <svg width="50" height="50" viewBox="0 0 48 48" aria-hidden="true">
+      <rect width="48" height="48" rx="16" fill="#103831"/>
+      <path d="M17 22v-5a7 7 0 1 1 14 0v5M14 22h20v15H14zM24 28v3" fill="none" stroke="#ffcd78" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+    </svg>
+    <h1>Голос премии</h1>
+    <p>Введите пароль администратора.</p>
+    <label for="password">Пароль администратора</label>
+    <input id="password" name="password" type="password" required autofocus autocomplete="current-password" maxlength="256">
+    <div role="alert"><!--error--></div>
+    <button>Войти в панель</button>
+  </form>
+</body>
+</html>

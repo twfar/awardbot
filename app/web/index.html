@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Голос премии</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/panel.css">
+  <script defer src="/panel.js"></script>
+  <script defer src="/results.js"></script>
+</head>
+<body>
+  <aside>
+    <div class="brand"><svg id="mark" viewBox="-24 -24 48 48" aria-hidden="true"></svg>Голос премии</div>
+    <nav aria-label="Панель управления">
+      <a href="#overview" data-icon="grid">Обзор</a>
+      <a href="#cats" data-icon="cup">Номинации</a>
+      <a href="#results" data-icon="chart">Результаты</a>
+      <a href="#broadcast" data-icon="send">Рассылка</a>
+      <a href="#settings" data-icon="settings">Настройки</a>
+    </nav>
+    <svg id="waves" viewBox="0 0 260 240" aria-hidden="true"></svg>
+    <div class="connection" data-icon="plane"><div>Telegram-бот<small id="connection">Загрузка…</small></div></div>
+  </aside>
+  <main>
+    <div class="top">
+      <span data-icon="calendar" id="date"></span>
+      <button class="quiet" id="refresh" data-icon="refresh">Обновить</button>
+      <form method="post" action="/logout"><button class="quiet" data-icon="logout">Выйти</button></form>
+    </div>
+    <header><h1 id="heading">Обзор</h1><button class="primary" id="new" data-icon="plus">Новая номинация</button></header>
+    <section id="overview">
+      <div class="stats">
+        <article><span data-icon="check">Всего голосов</span><strong id="total">—</strong></article>
+        <article><span data-icon="cup">Номинации</span><strong id="count">—</strong></article>
+        <article><span data-icon="people">Номинанты</span><strong id="people">—</strong></article>
+      </div>
+      <div class="columns">
+        <article><div class="row"><h2>По номинациям</h2><a href="#results" class="link" data-icon="arrow">Результаты</a></div><div id="summary"></div></article>
+        <article><h2><label for="welcome">Приветствие бота</label></h2>
+          <p>Пользователь увидит это сообщение после команды <code>/start</code></p>
+          <form id="greeting">
+            <div class="writing">
+              <div class="tools" data-target="welcome"><button type="button" data-tag="b" title="Жирный" aria-label="Жирный"><b>Ж</b></button><button type="button" data-tag="i" title="Курсив" aria-label="Курсив"><i>К</i></button><button type="button" data-tag="u" title="Подчёркнутый" aria-label="Подчёркнутый"><u>Ч</u></button></div>
+              <textarea id="welcome" required rows="5" maxlength="4096"></textarea>
+            </div>
+            <label for="welcomeMedia">Фотография</label>
+            <div class="media-field" data-prefix="welcome">
+              <input type="text" maxlength="2048" id="welcomeMedia" placeholder="https://… или загрузите файл" aria-describedby="welcomeMediaHint">
+              <div class="media-actions">
+                <input type="file" id="welcomeMediaFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+                <button type="button" class="secondary" data-upload="welcomeMedia">Загрузить фото</button>
+                <button type="button" class="danger" data-clear-media="welcomeMedia" hidden>Удалить фото</button>
+              </div>
+              <img id="welcomeMediaPreview" class="media-preview" alt="Предпросмотр фотографии" hidden>
+              <small id="welcomeMediaHint">Загрузите файл с компьютера (до 5 МБ) или вставьте ссылку http/https.</small>
+            </div>
+            <div class="row"><small id="length"></small><button class="primary" data-icon="save">Сохранить</button></div>
+          </form>
+        </article>
+      </div>
+    </section>
+    <section id="cats" hidden>
+      <div class="columns split">
+        <article><h2>Меню бота</h2><p>Меняйте порядок перетаскиванием или стрелками.</p><div id="list"></div></article>
+        <article id="detail" hidden>
+          <div class="row"><h2 id="catTitle"></h2><button id="remove" class="danger" data-icon="trash" aria-label="Удалить номинацию" title="Удалить номинацию"></button></div>
+          <form id="edit">
+            <label for="categoryName">Название кнопки в меню</label>
+            <input id="categoryName" required maxlength="80">
+            <label for="style">Цвет кнопки</label>
+            <select id="style"><option value="default">Обычный</option><option value="primary">Синий / Акцент</option><option value="success">Зелёный / Успех</option><option value="danger">Красный / Опасность</option></select>
+            <label for="desc">Сообщение номинации</label>
+            <div class="writing"><div id="tools" class="tools" data-target="desc"><button type="button" data-tag="b" title="Жирный" aria-label="Жирный"><b>Ж</b></button><button type="button" data-tag="i" title="Курсив" aria-label="Курсив"><i>К</i></button><button type="button" data-tag="u" title="Подчёркнутый" aria-label="Подчёркнутый"><u>Ч</u></button></div>
+              <textarea rows="4" id="desc" placeholder="Выберите своего фаворита" maxlength="4096"></textarea></div>
+            <label for="media">Фотография</label>
+            <div class="media-field" data-prefix="media">
+              <input type="text" maxlength="2048" id="media" placeholder="https://… или загрузите файл" aria-describedby="mediaHint">
+              <div class="media-actions">
+                <input type="file" id="mediaFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+                <button type="button" class="secondary" data-upload="media">Загрузить фото</button>
+                <button type="button" class="danger" data-clear-media="media" hidden>Удалить фото</button>
+              </div>
+              <img id="mediaPreview" class="media-preview" alt="Предпросмотр фотографии" hidden>
+              <small id="mediaHint">Загрузите файл с компьютера (до 5 МБ) или вставьте ссылку http/https.</small>
+            </div>
+            <div class="row"><small id="draft" role="status"></small><button class="primary" data-icon="save">Сохранить</button></div>
+          </form>
+          <h3>Номинанты</h3><form id="addPerson" class="inline"><input id="person" required maxlength="100" placeholder="Имя номинанта" aria-label="Имя номинанта"><button data-icon="plus" class="secondary">Добавить</button></form>
+          <div id="candidates"></div>
+        </article>
+      </div>
+    </section>
+    <section hidden id="results">
+      <article id="analytics" hidden><h2>Голоса по часам</h2>
+        <p>Время московское (UTC+3). Конец периода не включается.</p>
+        <form id="filters">
+          <label>Номинация<select id="scope" required></select></label>
+          <label>Номинант<select id="who"></select></label>
+          <label>От<input type="datetime-local" id="from" required></label>
+          <label>До<input type="datetime-local" id="to" required></label>
+          <div class="row rangeTools">
+            <div id="presets" role="group" aria-label="Быстрый выбор периода">
+              <button type="button" data-period="today">Сегодня</button>
+              <button type="button" data-period="24" aria-pressed="true">24 часа</button>
+              <button type="button" data-period="168">7 дней</button>
+            </div>
+            <button class="primary" type="submit" data-icon="chart">Показать график</button>
+          </div>
+        </form>
+        <p id="chartStatus" role="status" hidden></p>
+        <div id="analysis" hidden>
+          <div class="row chartSummary"><b id="matched" aria-live="polite"></b><button id="peak" type="button"></button></div>
+          <div id="bars" tabindex="0" role="region" aria-label="Голоса по часам" aria-describedby="barHelp"></div>
+          <div class="row"><small id="barHelp">Нажмите на столбец, чтобы выбрать этот час.</small><button type="button" id="widen" hidden>Вернуть период</button>
+            <button id="rollback" class="danger">Откатить голоса</button></div>
+          <p id="unknown" hidden></p>
+        </div>
+      </article>
+      <div id="scoreHeading" class="row" hidden><h2>Итоги за всё время</h2><button id="export" class="quiet" data-icon="download">Скачать CSV</button></div>
+      <div id="scores"></div>
+    </section>
+    <section hidden id="broadcast"><div class="columns"><article>
+      <form id="mail"><h2><label for="message">Сообщение участникам</label></h2><textarea required id="message" rows="8" maxlength="4096" placeholder="Введите текст рассылки"></textarea>
+      <button class="primary" id="send" data-icon="send" disabled>Отправить рассылку</button><div id="delivery" role="status"></div></form></article>
+      <article><h2>Получатели</h2><strong id="users">—</strong><p id="audience"></p></article></div>
+    </section>
+    <section hidden id="settings"><div class="columns"><div class="stack">
+      <article><h2>Правила голосования</h2><label class="row switch">Разрешить переголосование<input type="checkbox" role="switch" id="revote"></label><p>При повторном голосовании новый выбор заменит предыдущий в той же номинации.</p></article>
+      <article><h2>Telegram-бот</h2><p id="status"></p><p>Запустите <code>start.bat</code> и один раз введите токен от BotFather. Он сохранится в <code>.env</code>.</p><p>Для замены выполните <code>python app/config.py --replace</code> и перезапустите бота.</p></article>
+      </div>
+      <article><h2>Смена пароля</h2><form id="passwordForm">
+        <label>Текущий пароль<input id="current" type="password" autocomplete="current-password" required></label>
+        <label>Новый пароль<input id="nextPassword" type="password" autocomplete="new-password" required></label>
+        <label>Повторите новый пароль<input id="confirmPassword" type="password" autocomplete="new-password" required></label>
+        <p>После смены пароля остальные сеансы завершатся.</p><button class="primary">Сменить пароль</button>
+      </form></article>
+    </div></section>
+  </main>
+  <dialog id="dialog" aria-labelledby="dialogTitle"><form id="create"><h2 id="dialogTitle">Новая номинация</h2><label for="name" id="nameLabel">Название кнопки в меню</label><input id="name" required autofocus maxlength="80" placeholder="Например, Событие года"><div class="row"><button type="button" id="cancel">Отмена</button><button id="saveName" class="primary">Создать</button></div></form></dialog>
+  <dialog id="revokeDialog" aria-labelledby="revokeTitle">
+    <form id="revokeForm"><h2 id="revokeTitle">Откат голосов</h2>
+      <b id="revokeScope"></b><span id="revokePeriod"></span>
+      <p>Голоса останутся в истории, но перестанут влиять на итоги. Участники смогут проголосовать заново.</p>
+      <div class="row"><button id="cancelRevoke" type="button" autofocus>Отмена</button><button class="destructive" id="confirmRevoke">Откатить</button></div>
+    </form>
+  </dialog>
+  <div role="status" id="toast" hidden></div>
+</body>
+</html>
