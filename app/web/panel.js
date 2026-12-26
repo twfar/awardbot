@@ -153,14 +153,27 @@ function renderEditor() {
   $('desc').value = draft.description;
   $('media').value = draft.media;
   syncMediaPreview('media');
-  $('candidates').innerHTML = cat.candidates.map(p=>`<div class="cand-card" draggable="true" data-cand-id="${p.id}">
+  const people = new Map(cat.candidates.map(p=>[p.id,p]));
+  const candRows = (cat.candidate_rows?.length ? cat.candidate_rows : cat.candidates.map(p=>[p.id]))
+    .map(row => row.map(id=>people.get(id)).filter(Boolean)).filter(row=>row.length);
+  const candCard = p=>`<div class="cand-card" draggable="true" data-cand-id="${p.id}" title="Перетащите, чтобы изменить ряд или порядок">
     <span class="cand-grip" aria-hidden="true">${icon('grip')}</span>
     <span class="cand-sample st-${p.style || 'default'}">${escapeText(p.name)}</span>
     <span class="cand-actions">
       <button type="button" data-rename="${p.id}" title="Редактировать" aria-label="Редактировать номинанта">${icon('edit')}</button>
       <button type="button" class="danger" title="Удалить" data-remove="${p.id}" aria-label="Удалить номинанта">${icon('trash')}</button>
     </span>
-  </div>`).join('') + `<button type="button" class="cand-add" data-add-candidate>${icon('plus')}<span>Добавить номинанта</span></button>`;
+  </div>`;
+  const candAdd = `<button type="button" class="cand-add" data-add-candidate>${icon('plus')}<span>Добавить номинанта</span></button>`;
+  const candLayout = candRows.length ? `<div class="cand-layout" data-cand-layout>
+    <div class="cand-layout-head">
+      <b>Раскладка кнопок номинантов</b>
+      <small>Перетащите кнопку на другую — она встанет слева или справа от неё, а остальные сдвинутся. В одном ряду может быть сколько угодно кнопок. Чтобы вынести кнопку в отдельный ряд, перетащите её в пустое место внизу.</small>
+    </div>
+    <div class="cand-layout-grid">${candRows.map(row=>`<div class="cand-row" data-cand-row>${row.map(candCard).join('')}</div>`).join('')}</div>
+    <div class="cand-new" hidden>Отпустите здесь, чтобы создать новый ряд</div>
+  </div>` : '<p class="cand-hint">Добавьте первого номинанта.</p>';
+  $('candidates').innerHTML = candLayout + candAdd;
   showDraft(cat,draft);
 }
 function showDraft(cat,draft){
@@ -405,9 +418,68 @@ $('remove').onclick = action($('remove'),async()=>{
   const id=selected;
   await api('delete_category',{id}); drafts.delete(id); await refresh();
 });
-let candDrag = null;
+let candDrag = null, candBusy = false;
 function clearCandOver() {
-  $('candidates').querySelectorAll('.cand-card.over').forEach(node=>node.classList.remove('over'));
+  $('candidates').querySelectorAll('.is-over,.is-drop-before,.is-drop-after')
+    .forEach(node=>node.classList.remove('is-over','is-drop-before','is-drop-after'));
+}
+function showCandNewRow(visible) {
+  $('candidates').querySelectorAll('.cand-new').forEach(node=>{ node.hidden = !visible; });
+}
+function finishCandDrag() {
+  clearCandOver();
+  showCandNewRow(false);
+  $('candidates').querySelectorAll('.is-dragging').forEach(node=>node.classList.remove('is-dragging'));
+  candDrag = null;
+}
+function candDropPlacement(card, event) {
+  const rect = card.getBoundingClientRect();
+  return event.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+}
+function readCandRows() {
+  return [...$('candidates').querySelectorAll('.cand-row')]
+    .map(row => [...row.querySelectorAll('.cand-card')].map(card=>Number(card.dataset.candId)))
+    .filter(row=>row.length);
+}
+function removeCandFromRows(rows, id) {
+  for (let r=0; r<rows.length; r++) {
+    const c = rows[r].indexOf(id);
+    if (c >= 0) {
+      rows[r].splice(c, 1);
+      if (!rows[r].length) rows.splice(r, 1);
+      return true;
+    }
+  }
+  return false;
+}
+function moveCand(id, targetId, placement) {
+  if (id === targetId) return null;
+  const rows = readCandRows();
+  if (!removeCandFromRows(rows, id)) return null;
+  if (targetId == null) {
+    rows.push([id]);
+    return rows;
+  }
+  for (const row of rows) {
+    const index = row.indexOf(targetId);
+    if (index >= 0) {
+      row.splice(index + (placement === 'after' ? 1 : 0), 0, id);
+      return rows;
+    }
+  }
+  return null;
+}
+async function saveCandRows(categoryId, rows, focusId) {
+  candBusy = true;
+  try {
+    await api('candidate_layout', {id:categoryId, rows});
+    await refresh();
+    if (selected === categoryId) {
+      $('candidates').querySelector(`[data-cand-id="${focusId}"] [data-rename]`)?.focus({preventScroll:true});
+    }
+    notify('Раскладка номинантов сохранена');
+  } catch (err) { notify(err.message); }
+  finally { candBusy = false; }
 }
 $('candidates').onclick = e=>{
   if (e.target.closest('[data-add-candidate]')) return openCandidate();
@@ -422,45 +494,68 @@ $('candidates').onclick = e=>{
 };
 $('candidates').ondragstart = e => {
   const card = e.target.closest('.cand-card');
-  if (!card || e.target.closest('button')) { if (e.target.closest('button')) e.preventDefault(); return; }
+  if (!card || candBusy) return;
+  if (e.target.closest('button')) { e.preventDefault(); return; }
   candDrag = Number(card.dataset.candId);
   card.classList.add('is-dragging');
+  clearCandOver();
+  showCandNewRow(true);
   if (e.dataTransfer) {
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', String(candDrag));
   }
 };
 $('candidates').ondragover = e => {
-  if (!candDrag) return;
-  const card = e.target.closest('.cand-card');
-  if (!card || Number(card.dataset.candId) === candDrag) return;
+  if (!candDrag || candBusy) return;
+  const target = e.target.closest('.cand-card, .cand-row, .cand-new');
+  if (!target) return;
+  if (target.classList.contains('cand-card')) {
+    if (Number(target.dataset.candId) === candDrag) { clearCandOver(); return; }
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    const placement = candDropPlacement(target, e);
+    clearCandOver();
+    target.classList.add(placement === 'before' ? 'is-drop-before' : 'is-drop-after');
+    return;
+  }
+  if (target.classList.contains('cand-row')) {
+    const cards = [...target.querySelectorAll('.cand-card')]
+      .filter(card => Number(card.dataset.candId) !== candDrag);
+    if (!cards.length) return;
+  }
   e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
   clearCandOver();
-  card.classList.add('over');
+  target.classList.add('is-over');
 };
 $('candidates').ondragleave = e => {
   if (!e.relatedTarget || !$('candidates').contains(e.relatedTarget)) clearCandOver();
 };
 $('candidates').ondrop = e => {
-  if (!candDrag) return;
-  const card = e.target.closest('.cand-card');
-  if (!card || Number(card.dataset.candId) === candDrag) return;
-  e.preventDefault();
-  const source = candDrag, target = Number(card.dataset.candId);
-  candDrag = null;
-  clearCandOver();
-  $('candidates').querySelectorAll('.cand-card.is-dragging').forEach(n=>n.classList.remove('is-dragging'));
-  api('reorder_candidates',{a:source,b:target}).then(async()=>{
-    await refresh();
-    $('candidates').querySelector(`[data-cand-id="${source}"] [data-rename]`)?.focus();
-    notify('Порядок номинантов сохранён');
-  }).catch(err=>notify(err.message));
+  if (!candDrag || candBusy) return;
+  const target = e.target.closest('.cand-card, .cand-row, .cand-new');
+  if (!target) return;
+  const source = candDrag;
+  let rows = null;
+  if (target.classList.contains('cand-card')) {
+    const targetId = Number(target.dataset.candId);
+    if (targetId === source) { finishCandDrag(); return; }
+    e.preventDefault();
+    rows = moveCand(source, targetId, candDropPlacement(target, e));
+  } else if (target.classList.contains('cand-new')) {
+    e.preventDefault();
+    rows = moveCand(source, null, null);
+  } else if (target.classList.contains('cand-row')) {
+    const cards = [...target.querySelectorAll('.cand-card')]
+      .filter(card => Number(card.dataset.candId) !== source);
+    if (!cards.length) { finishCandDrag(); return; }
+    e.preventDefault();
+    rows = moveCand(source, Number(cards[cards.length - 1].dataset.candId), 'after');
+  }
+  finishCandDrag();
+  if (rows) saveCandRows(selected, rows, source);
 };
-$('candidates').ondragend = () => {
-  candDrag = null;
-  clearCandOver();
-  $('candidates').querySelectorAll('.cand-card.is-dragging').forEach(n=>n.classList.remove('is-dragging'));
-};
+$('candidates').ondragend = finishCandDrag;
 async function move(a,b) {
   if (!a || !b || a===b) return;
   await api('reorder',{a,b}); await refresh();

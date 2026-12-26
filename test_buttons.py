@@ -448,6 +448,81 @@ class ButtonTests(unittest.TestCase):
         foreign = self.post('candidate', {'id': other['id'], 'name': 'Чужой'})
         self.post('reorder_candidates', {'a': new_id, 'b': foreign['id']}, 400)
 
+    def test_candidate_rows_layout_and_ballot_rows(self):
+        initial = self.state()['categories'][0]
+        ids = [person['id'] for person in initial['candidates']]
+        layout = [
+            [ids[0], ids[1], ids[2]],
+            [ids[3]],
+            [ids[4], ids[5], ids[6]],
+            [ids[7], ids[8], ids[9]],
+            [ids[10], ids[11]],
+        ]
+        self.assertEqual(self.post('candidate_layout', {'id': self.cid, 'rows': layout}),
+                         {'ok': True, 'rows': layout})
+        category = self.state()['categories'][0]
+        self.assertEqual(category['candidate_rows'], layout)
+        self.assertEqual([person['id'] for person in category['candidates']],
+                         [pid for row in layout for pid in row])
+
+        with closing(run.db()) as c:
+            ballot = voting.ballot(c, 'guest', self.cid, page=0)
+            self.assertIn('· 1 из 2', ballot['text'])
+            candidate_rows = [[item['callback_data'] for item in row if item['callback_data'].startswith('v:')]
+                              for row in ballot['reply_markup']['inline_keyboard']]
+            candidate_rows = [row for row in candidate_rows if row]
+            self.assertEqual(candidate_rows, [
+                [f'v:{self.cid}:0:{pid}' for pid in layout[0]],
+                [f'v:{self.cid}:0:{ids[3]}'],
+                [f'v:{self.cid}:0:{pid}' for pid in layout[2]],
+                [f'v:{self.cid}:0:{pid}' for pid in layout[3]],
+            ])
+            second = voting.ballot(c, 'guest', self.cid, page=1)
+            self.assertIn('· 2 из 2', second['text'])
+            second_rows = [[item['callback_data'] for item in row if item['callback_data'].startswith('v:')]
+                           for row in second['reply_markup']['inline_keyboard']]
+            self.assertEqual([row for row in second_rows if row], [
+                [f'v:{self.cid}:1:{pid}' for pid in layout[4]],
+            ])
+
+            selected = voting.ballot(c, 'guest', self.cid, page=0, selected=ids[1])
+            top = selected['reply_markup']['inline_keyboard'][0]
+            self.assertEqual([(item['text'], item.get('style', 'default')) for item in top], [
+                ('Номинант 01', 'default'), ('✓ Номинант 02', 'success'), ('Номинант 03', 'default'),
+            ])
+
+        bad_layouts = [
+            [],
+            [[]],
+            [[ids[0]], [ids[0]]],
+            [[ids[0]]],
+            [[ids[0], 999999]],
+            [['bad']],
+            [[True]],
+        ]
+        for rows in bad_layouts:
+            with self.subTest(rows=rows):
+                self.post('candidate_layout', {'id': self.cid, 'rows': rows}, 400)
+        self.assertEqual(self.state()['categories'][0]['candidate_rows'], layout)
+        self.post('candidate_layout', {'id': self.cid, 'rows': layout}, 200)
+
+        # Legacy reorder moves the candidate into the target row and keeps rows valid.
+        self.post('reorder_candidates', {'a': ids[1], 'b': ids[4]})
+        category = self.state()['categories'][0]
+        self.assertEqual(category['candidate_rows'], [
+            [ids[0], ids[2]],
+            [ids[3]],
+            [ids[1], ids[4], ids[5], ids[6]],
+            [ids[7], ids[8], ids[9]],
+            [ids[10], ids[11]],
+        ])
+
+        created = self.post('candidate', {'id': self.cid, 'name': 'Новый', 'style': 'primary'})
+        category = self.state()['categories'][0]
+        self.assertEqual(category['candidate_rows'][-1], [created['id']])
+        self.assertEqual(category['candidates'][-1]['id'], created['id'])
+        self.assertEqual(category['candidates'][-1]['style'], 'primary')
+
     def test_layout_allows_unlimited_buttons_per_row(self):
         row = ['desc_vote', 'desc_change', 'desc_suggest', 'suggest_back', 'desc_back']
         self.assertEqual(ui_buttons.clean_layout('description', [row]), [row])

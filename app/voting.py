@@ -309,6 +309,25 @@ def submit_suggestion(c, uid, category_id, value):
     return suggestion_sent(cat, cfg=cfg, texts=texts, layout=layout), False
 
 
+def page_rows(rows, page, limit=PAGE_SIZE):
+    """Paginate rows of candidate buttons without splitting a row."""
+    pages = []
+    current = []
+    count = 0
+    for row in rows:
+        if current and count + len(row) > limit:
+            pages.append(current)
+            current = []
+            count = 0
+        current.append(row)
+        count += len(row)
+    if current:
+        pages.append(current)
+    pages_count = max(1, len(pages))
+    page = min(max(page, 0), pages_count - 1)
+    return page, pages_count, (pages[page] if pages else [])
+
+
 def ballot(c, uid, cid, page=0, selected=0, *, category_name='', current=None, cfg=None, texts=None,
            layout=None, media=None):
     cfg = cfg or ui_buttons.DEFAULTS
@@ -317,17 +336,29 @@ def ballot(c, uid, cid, page=0, selected=0, *, category_name='', current=None, c
     if media is None:
         row = c.execute('SELECT media FROM categories WHERE id=?', (cid,)).fetchone()
         media = row[0] if row else ''
-    people = c.execute('''SELECT id,name,style FROM candidates
+    people = c.execute('''SELECT id,name,style,row_idx FROM candidates
                           WHERE category_id=? ORDER BY pos,id''', (cid,)).fetchall()
-    page, pages, visible = page_info(len(people), page)
+    grouped = []
+    last_idx = None
+    has_group = False
+    for pid, name, style, row_idx in people:
+        if row_idx is None or not has_group or row_idx != last_idx:
+            grouped.append([])
+        grouped[-1].append((pid, name, style))
+        last_idx = row_idx
+        has_group = row_idx is not None
+    page, pages, visible = page_rows(grouped, page)
     names = {pid: name for pid, name, *_ in people}
     if selected not in names:
         selected = 0
     rows = []
-    for pid, name, style in people[visible]:
-        data = f'v:{cid}:{page}:{pid}'
-        rows.append([button('✓ ' + name, data, 'success') if pid == selected
-                     else button(name, data, style)])
+    for group in visible:
+        row = []
+        for pid, name, style in group:
+            data = f'v:{cid}:{page}:{pid}'
+            row.append(button('✓ ' + name, data, 'success') if pid == selected
+                       else button(name, data, style))
+        rows.append(row)
     parts = [category_name] if category_name else []
     parts.append(ui_texts.fill(texts, 'ballot_title' if people else 'ballot_empty'))
     title = compose(*parts)

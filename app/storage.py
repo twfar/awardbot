@@ -17,6 +17,7 @@ CANDIDATES = """CREATE TABLE candidates (
     category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     pos INTEGER NOT NULL DEFAULT 0,
+    row_idx INTEGER,
     style TEXT NOT NULL DEFAULT 'default' CHECK(style IN ('default','primary','success','danger'))
 )"""
 VOTES = """CREATE TABLE votes (
@@ -72,7 +73,8 @@ def initialize(c):
             c.execute('CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY)')
             upgrade(c, 'categories', CATEGORIES, {
                 'pos': '0', 'description': "''", 'media': "''", 'style': "'default'"})
-            upgrade(c, 'candidates', CANDIDATES, {'pos': 'id', 'style': "'default'"})
+            upgrade(c, 'candidates', CANDIDATES, {
+                'pos': 'id', 'row_idx': 'NULL', 'style': "'default'"})
             # Votes predating timestamp support must stay undated.
             upgrade(c, 'votes', VOTES, {'id':'NULL', 'created_at':'NULL', 'is_revoked':'0'})
             c.execute('CREATE INDEX IF NOT EXISTS candidate_list ON candidates(category_id,id)')

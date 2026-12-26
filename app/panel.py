@@ -48,13 +48,19 @@ def validate_media(media):
 
 def state(c):
     c.execute('BEGIN')
-    categories = {cat['id']: dict(cat, candidates=[], total=0)
+    categories = {cat['id']: dict(cat, candidates=[], candidate_rows=[], total=0)
                   for cat in c.execute('SELECT * FROM categories ORDER BY pos,id')}
-    for pid, cid, name, style, count in c.execute('''
-            SELECT p.id,p.category_id,p.name,p.style,COUNT(v.id) FROM candidates p
+    last_rows = {}
+    for pid, cid, name, style, row_idx, count in c.execute('''
+            SELECT p.id,p.category_id,p.name,p.style,p.row_idx,COUNT(v.id) FROM candidates p
             LEFT JOIN votes v ON v.candidate_id=p.id AND v.category_id=p.category_id AND v.is_revoked=0
             GROUP BY p.id ORDER BY p.category_id,p.pos,p.id'''):
         categories[cid]['candidates'].append(dict(id=pid, name=name, style=style, votes=count))
+        rows = categories[cid]['candidate_rows']
+        if row_idx is None or cid not in last_rows or last_rows[cid] != row_idx or not rows:
+            rows.append([])
+        rows[-1].append(pid)
+        last_rows[cid] = row_idx
         categories[cid]['total'] += count
     settings = dict(c.execute('SELECT k,v FROM settings'))
     users = c.execute('SELECT COUNT(*) FROM users').fetchone()[0]
@@ -93,10 +99,16 @@ def modify(c, operation, data):
         style = data.get('style', 'default')
         if style not in ('default', 'success', 'danger', 'primary'):
             raise InvalidInput('Выберите цвет кнопки из списка.')
-        row = c.execute('''INSERT INTO candidates(category_id,name,pos,style)
-                           VALUES(?,?,(SELECT COALESCE(MAX(pos),-1)+1 FROM candidates
-                                        WHERE category_id=?),?)''',
-                        (cid, label(data, 100), cid, style))
+        row = c.execute('''INSERT INTO candidates(category_id,name,pos,row_idx,style)
+                           VALUES(?,?,
+                               (SELECT COALESCE(MAX(pos),-1)+1 FROM candidates WHERE category_id=?),
+                               CASE WHEN EXISTS(SELECT 1 FROM candidates
+                                                WHERE category_id=? AND row_idx IS NULL)
+                                    THEN NULL
+                                    ELSE (SELECT COALESCE(MAX(row_idx),-1)+1 FROM candidates
+                                          WHERE category_id=?) END,
+                               ?)''',
+                        (cid, label(data, 100), cid, cid, cid, style))
         return {'ok': True, 'id': row.lastrowid}
     if operation == 'delete_category':
         row = c.execute('DELETE FROM categories WHERE id=?', (positive_id(data),))
@@ -249,6 +261,42 @@ def modify(c, operation, data):
         ids.insert(dest, a)
         c.executemany('UPDATE categories SET pos=? WHERE id=?', enumerate(ids))
         return {'ok': True}
+    elif operation == 'candidate_layout':
+        cid = positive_id(data)
+        rows = data.get('rows')
+        if not isinstance(rows, list) or not rows:
+            raise InvalidInput('Проверьте раскладку кнопок номинантов.')
+        expected = [r[0] for r in c.execute(
+            'SELECT id FROM candidates WHERE category_id=? ORDER BY pos,id', (cid,))]
+        expected_set = set(expected)
+        if not expected:
+            raise InvalidInput('Список номинантов изменился. Обновите данные.')
+        seen = []
+        clean = []
+        for row in rows:
+            if not isinstance(row, list) or not row:
+                raise InvalidInput('В каждом ряду должна быть хотя бы одна кнопка.')
+            clean_row = []
+            for pid in row:
+                if type(pid) is not int or not 0 < pid < 2**63:
+                    raise InvalidInput('Проверьте раскладку кнопок номинантов.')
+                if pid in seen:
+                    raise InvalidInput('Номинант встречается в раскладке дважды.')
+                if pid not in expected_set:
+                    raise InvalidInput('Список номинантов изменился. Обновите данные.')
+                seen.append(pid)
+                clean_row.append(pid)
+            clean.append(clean_row)
+        if set(seen) != expected_set:
+            raise InvalidInput('Список номинантов изменился. Обновите данные.')
+        updates = []
+        order = 0
+        for row_index, row in enumerate(clean):
+            for pid in row:
+                updates.append((row_index, order, pid, cid))
+                order += 1
+        c.executemany('UPDATE candidates SET row_idx=?,pos=? WHERE id=? AND category_id=?', updates)
+        return {'ok': True, 'rows': clean}
     elif operation == 'reorder_candidates':
         a, b = positive_id(data, 'a'), positive_id(data, 'b')
         row_a = c.execute('SELECT category_id FROM candidates WHERE id=?', (a,)).fetchone()
@@ -257,12 +305,33 @@ def modify(c, operation, data):
             raise InvalidInput('Список номинантов изменился. Обновите данные.')
         if a != b:
             cid = row_a[0]
-            ids = [r[0] for r in c.execute(
-                'SELECT id FROM candidates WHERE category_id=? ORDER BY pos,id', (cid,))]
-            dest = ids.index(b)
-            ids.remove(a)
-            ids.insert(dest, a)
-            c.executemany('UPDATE candidates SET pos=? WHERE id=?', enumerate(ids))
+            rows = []
+            last_idx = None
+            has_group = False
+            for pid, row_idx in c.execute(
+                    'SELECT id,row_idx FROM candidates WHERE category_id=? ORDER BY pos,id', (cid,)):
+                if row_idx is None or not has_group or row_idx != last_idx:
+                    rows.append([])
+                rows[-1].append(pid)
+                last_idx = row_idx
+                has_group = row_idx is not None
+            if any(a in row for row in rows) and any(b in row for row in rows):
+                for row in rows:
+                    if a in row:
+                        row.remove(a)
+                        break
+                rows = [row for row in rows if row]
+                for row in rows:
+                    if b in row:
+                        row.insert(row.index(b), a)
+                        break
+                updates = []
+                order = 0
+                for row_index, row in enumerate(rows):
+                    for pid in row:
+                        updates.append((row_index, order, pid, cid))
+                        order += 1
+                c.executemany('UPDATE candidates SET row_idx=?,pos=? WHERE id=? AND category_id=?', updates)
         return {'ok': True}
     else:
         raise KeyError(operation)

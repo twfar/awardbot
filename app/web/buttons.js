@@ -334,6 +334,37 @@ function previewCategories() {
   }
   return out;
 }
+function previewBallotCandidateRows(cat, people) {
+  const byId = new Map(people.map(person => [person.id, person]));
+  const used = new Set();
+  const rows = [];
+  for (const ids of cat?.candidate_rows || []) {
+    const row = ids.map(id => byId.get(id)).filter(person => person && !used.has(person.id));
+    if (row.length) {
+      rows.push(row);
+      row.forEach(person => used.add(person.id));
+    }
+  }
+  for (const person of people) if (!used.has(person.id)) rows.push([person]);
+  return rows;
+}
+function previewPageRows(rows, page, limit = PREVIEW_PAGE) {
+  const pages = [];
+  let current = [], count = 0;
+  for (const row of rows) {
+    if (current.length && count + row.length > limit) {
+      pages.push(current);
+      current = [];
+      count = 0;
+    }
+    current.push(row);
+    count += row.length;
+  }
+  if (current.length) pages.push(current);
+  const pagesCount = Math.max(1, pages.length);
+  page = Math.min(Math.max(page, 0), pagesCount - 1);
+  return {page, pages: pagesCount, visible: pages[page] || []};
+}
 function previewBallotCandidates(cat) {
   const real = cat?.candidates || [];
   if (!pv.usePaged || real.length > 20) return real;
@@ -623,17 +654,18 @@ function previewBallot() {
   const cat = previewBallotCat();
   if (!cat) return tgMessage(escapeText(txt('menu_empty')), []);
   const people = previewBallotCandidates(cat);
-  const pages = Math.max(1, Math.ceil(people.length / PREVIEW_PAGE));
-  const page = Math.min(Math.max(pv.ballotPage, 0), pages - 1);
+  const pageInfo = previewPageRows(previewBallotCandidateRows(cat, people), pv.ballotPage);
+  const pages = pageInfo.pages;
+  const page = pageInfo.page;
   pv.ballotPage = page;
   const names = new Map(people.map(person => [person.id, person.name]));
   let selected = people.some(person => person.id === pv.selected) ? pv.selected : 0;
   if (!people.length) selected = 0;
-  const rows = people.slice(page * PREVIEW_PAGE, (page + 1) * PREVIEW_PAGE).map(person => [
+  const rows = pageInfo.visible.map(group => group.map(person => [
     person.id === selected
       ? tgButton(null, `pick:${person.id}`, '✓ ' + person.name, 'success')
       : tgButton(null, `pick:${person.id}`, person.name, person.style || 'default')
-  ]);
+  ]));
   const vote = pv.votes.get(cat.id);
   const current = vote?.kind === 'vote' ? vote.name : null;
   let title = [cat.name, people.length ? txt('ballot_title') : txt('ballot_empty')].filter(Boolean).join('\n\n') || '\u200b';
