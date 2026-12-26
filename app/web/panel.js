@@ -206,6 +206,7 @@ async function refresh() {
   $('status').textContent=status[1];
   if(!$('revote').disabled) $('revote').checked = state.revote;
   if(!$('suggest').disabled) $('suggest').checked = state.suggest;
+  if(!$('suggestOnce').disabled) $('suggestOnce').checked = state.suggest_once;
   $('summary').innerHTML = state.categories.map(summary).join('') || empty;
   updateScope();
   $('scores').innerHTML = state.categories.map(results).join('') || `<article>${empty}</article>`;
@@ -426,13 +427,29 @@ $('suggest').onchange=action($('suggest'),async()=>{
   try {await api('suggest',{value});state.suggest=value;notify('Настройки сохранены');}
   catch(err) {$('suggest').checked=!value;throw err;}
 });
+$('suggestOnce').onchange=action($('suggestOnce'),async()=>{
+  const value=$('suggestOnce').checked;
+  try {await api('suggest_once',{value});state.suggest_once=value;notify('Настройки сохранены');}
+  catch(err) {$('suggestOnce').checked=!value;throw err;}
+});
 function renderSuggestions() {
   const data = state.suggestions || [];
   $('suggestGroups').innerHTML = data.map(group => `<div class="suggest-group">
     <h3>${escapeText(group.name)}</h3>
-    ${group.names.map(name => `<div class="suggest-item">${escapeText(name)}</div>`).join('')}
+    ${group.items.map(item => `<div class="suggest-item"><span>${escapeText(item.name)}</span>
+      <button type="button" class="danger" data-delete-suggestion="${item.id}" title="Удалить предложение" aria-label="Удалить предложение">${icon('trash')}</button></div>`).join('')}
   </div>`).join('') || '<p>Предложений пока нет.</p>';
 }
+$('suggestGroups').onclick = e => {
+  const btn = e.target.closest('[data-delete-suggestion]');
+  if (!btn) return;
+  if (!confirm('Удалить предложение?')) return;
+  action(btn, async () => {
+    await api('delete_suggestion', {id: +btn.dataset.deleteSuggestion});
+    await refresh();
+    notify('Предложение удалено');
+  })(e);
+};
 submit('mail',async()=>{
   required('message');
   if (!confirm('Отправить сообщение всем участникам ('+number(state.users)+')?')) return;

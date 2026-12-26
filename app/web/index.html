@@ -148,7 +148,7 @@
       <div id="scores"></div>
     </section>
     <section hidden id="suggestions">
-      <article><h2>Предложения</h2><p>Все предложения участников, сгруппированные по номинациям.</p><div id="suggestGroups"></div></article>
+      <article><h2>Предложения</h2><p>Все предложения участников, сгруппированные по номинациям. Лишние можно удалить.</p><div id="suggestGroups"></div></article>
     </section>
     <section hidden id="broadcast"><div class="columns"><article>
       <form id="mail"><h2><label for="message">Сообщение участникам</label></h2><textarea required id="message" rows="8" maxlength="4096" placeholder="Введите текст рассылки"></textarea>
@@ -207,7 +207,8 @@
     </section>
     <section hidden id="settings"><div class="columns">
       <article><h2>Правила голосования</h2><label class="row switch">Разрешить переголосование<input type="checkbox" role="switch" id="revote"></label><p>При повторном голосовании новый выбор заменит предыдущий в той же номинации.</p>
-        <label class="row switch">Режим предложки<input type="checkbox" role="switch" id="suggest"></label><p>В описании номинации кнопка голосования заменяется кнопкой предложения номинанта. Участник пишет имя текстом, а предложения собираются в разделе «Предложки».</p></article>
+        <label class="row switch">Режим предложки<input type="checkbox" role="switch" id="suggest"></label><p>В описании номинации кнопка голосования заменяется кнопкой предложения номинанта. Участник пишет имя текстом, а предложения собираются в разделе «Предложки».</p>
+        <label class="row switch">Запретить повторные предложения<input type="checkbox" role="switch" id="suggestOnce"></label><p>Участник сможет предложить только одного номинанта в каждой номинации. Повторное предложение в той же номинации закрывается.</p></article>
       <article><h2>Telegram-бот</h2><p id="status"></p>
         <form id="tokenForm">
           <label for="botToken">Токен бота</label>

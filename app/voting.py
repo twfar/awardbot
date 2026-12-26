@@ -59,6 +59,25 @@ def suggest_mode(c):
     return bool(row and row[0] == 'true')
 
 
+def suggest_once(c):
+    row = c.execute("SELECT v FROM settings WHERE k='suggest_once'").fetchone()
+    return bool(row and row[0] == 'true')
+
+
+def user_vote(c, uid, category_id):
+    row = c.execute('''SELECT p.name FROM votes v JOIN candidates p ON p.id=v.candidate_id
+                       WHERE v.user_id=? AND v.category_id=? AND v.is_revoked=0''',
+                    (uid, category_id)).fetchone()
+    return row[0] if row else None
+
+
+def user_suggestion(c, uid, category_id):
+    row = c.execute('''SELECT name FROM suggestions
+                       WHERE user_id=? AND category_id=? ORDER BY id DESC LIMIT 1''',
+                    (uid, category_id)).fetchone()
+    return row[0] if row else None
+
+
 def normalize_suggestion(value):
     if not isinstance(value, str) or '\x00' in value:
         return ''
@@ -152,7 +171,8 @@ def menu(c, uid, message=None, *, focus=None, page=0):
     return screen(compose(heading, progress), rows)
 
 
-def description(cat, current=None, locked=False, cfg=None, texts=None, suggest=False):
+def description(cat, current=None, locked=False, cfg=None, texts=None, suggest=False,
+                suggested=None, suggest_locked=False):
     cfg = cfg or ui_buttons.DEFAULTS
     texts = texts or ui_texts.DEFAULTS
     options = {}
@@ -166,20 +186,32 @@ def description(cat, current=None, locked=False, cfg=None, texts=None, suggest=F
             options['link_preview_options'] = dict(url=cat['media'], prefer_large_media=True, show_above_text=True)
     cid = cat['id']
     rows = []
+    statuses = []
     if current:
         name = html.escape(current) if cat['description'] else current
-        status = ui_texts.fill(texts, 'desc_voted', name=name)
+        lines = [ui_texts.fill(texts, 'desc_voted', name=name)]
         if locked:
-            locked_text = ui_texts.fill(texts, 'desc_locked')
-            status = '\n'.join(part for part in (status, locked_text) if part)
+            lines.append(ui_texts.fill(texts, 'desc_locked'))
+        status = '\n'.join(part for part in lines if part)
         if status:
-            if len(text) + len(status) + 2 <= 4096:
-                text += '\n\n' + status
-            else:
-                rows.append([button('✓ ' + current, f'back:{cid}', 'success')])
+            statuses.append((current, status))
+    if suggested:
+        name = html.escape(suggested) if cat['description'] else suggested
+        lines = [ui_texts.fill(texts, 'desc_suggested', name=name)]
+        if suggest_locked:
+            lines.append(ui_texts.fill(texts, 'desc_suggest_locked'))
+        status = '\n'.join(part for part in lines if part)
+        if status:
+            statuses.append((suggested, status))
+    for fallback, status in statuses:
+        if len(text) + len(status) + 2 <= 4096:
+            text += '\n\n' + status
+        else:
+            rows.append([button('✓ ' + fallback, f'back:{cid}', 'success')])
     if suggest:
-        item = cfg['desc_suggest']
-        rows.append([button(item['label'], f'sg:{cid}', item['style'])])
+        if not suggest_locked:
+            item = cfg['desc_suggest']
+            rows.append([button(item['label'], f'sg:{cid}', item['style'])])
     elif not locked:
         key = 'desc_change' if current else 'desc_vote'
         rows.append([button(cfg[key]['label'], f'p:{cid}:0', cfg[key]['style'])])
@@ -231,10 +263,20 @@ def submit_suggestion(c, uid, category_id, value):
     if not name or len(name) > SUGGESTION_LIMIT:
         key = 'notice_suggest_empty' if not name else 'notice_suggest_too_long'
         return suggestion_prompt(cat, cfg=cfg, texts=texts, error=ui_texts.fill(texts, key)), True
+    duplicate = False
     with c:
         c.execute('BEGIN IMMEDIATE')
-        c.execute('INSERT INTO suggestions(user_id,category_id,name,name_key) VALUES(?,?,?,?)',
-                  (uid, category_id, name, name.casefold()))
+        if suggest_once(c) and user_suggestion(c, uid, category_id):
+            duplicate = True
+        else:
+            c.execute('INSERT INTO suggestions(user_id,category_id,name,name_key) VALUES(?,?,?,?)',
+                      (uid, category_id, name, name.casefold()))
+    if duplicate:
+        view = menu(c, uid, focus=category_id)
+        notice = ui_texts.fill(texts, 'notice_suggest_already')
+        if notice:
+            view['text'] = compose(notice, view['text'])
+        return view, False
     return suggestion_sent(cat, cfg=cfg, texts=texts), False
 
 
@@ -293,19 +335,25 @@ def navigate(c, uid, data, keyboard, bot_id=''):
     locked = bool(current) and not revote_enabled(c)
     suggesting = suggest_mode(c)
     cfg = ui_buttons.load(c)
+    suggested = user_suggestion(c, uid, cid) if suggesting else None
+    suggest_locked = bool(suggested) and suggest_once(c)
     if action == 'sg':
         if len(args) != 0 or not any(
                 b.get('callback_data') == data for row in keyboard for b in row):
             return menu(c, uid, focus=cid), ui_texts.fill(texts, 'notice_stale')
         if not suggesting:
             return description(cat, current, locked, cfg=cfg, texts=texts), ui_texts.fill(texts, 'notice_stale')
+        if suggest_locked:
+            return description(cat, current, locked, cfg=cfg, texts=texts, suggest=True,
+                               suggested=suggested, suggest_locked=True), ui_texts.fill(texts, 'notice_suggest_already')
         with c:
             c.execute('''INSERT INTO suggestion_pending(user_id,bot_id,category_id) VALUES(?,?,?)
                          ON CONFLICT(user_id,bot_id) DO UPDATE SET category_id=excluded.category_id''',
                       (uid, bot_id, cid))
         return suggestion_prompt(cat, cfg=cfg, texts=texts), ''
     if suggesting and action in ('p', 'v', 'ok'):
-        return description(cat, current, locked, cfg=cfg, texts=texts, suggest=True), ui_texts.fill(texts, 'notice_stale')
+        return description(cat, current, locked, cfg=cfg, texts=texts, suggest=True,
+                           suggested=suggested, suggest_locked=suggest_locked), ui_texts.fill(texts, 'notice_stale')
     if action == 'ok':
         if len(args) != 1 or not any(
                 b.get('callback_data') == data for row in keyboard for b in row):
@@ -313,7 +361,8 @@ def navigate(c, uid, data, keyboard, bot_id=''):
         notice = choose(c, uid, 'v', args[0], cid)
         return menu(c, uid, focus=cid), notice
     if action == 'c' or locked:
-        return description(cat, current, locked, cfg=cfg, texts=texts, suggest=suggesting), ''
+        return description(cat, current, locked, cfg=cfg, texts=texts, suggest=suggesting,
+                           suggested=suggested, suggest_locked=suggest_locked), ''
     if (action == 'p' and len(args) in (1, 2)) or (action == 'v' and len(args) == 2):
         return ballot(c, uid, cid, *args, category_name=cat['name'], current=current,
                       cfg=cfg, texts=texts), ''

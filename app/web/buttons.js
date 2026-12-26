@@ -25,6 +25,7 @@ const PREVIEW_STATES = {
     {id: 'change', label: 'Можно изменить'},
     {id: 'locked', label: 'Голос зафиксирован'},
     {id: 'suggest', label: 'Режим предложки'},
+    {id: 'suggested', label: 'Уже предложено'},
     {id: 'sent', label: 'Предложение отправлено'}
   ],
   ballot: [
@@ -96,6 +97,7 @@ const pv = {
   emptyMenu: false,
   emptyBallot: false,
   suggestMode: false,
+  suggestSuggested: false,
   suggestPrompt: false,
   suggestSent: false
 };
@@ -334,7 +336,8 @@ function applyPreviewVariant(screenId, variantId) {
   pv.demo = !(state.categories && state.categories.length);
   pv.emptyMenu = false;
   pv.emptyBallot = false;
-  pv.suggestMode = screenId === 'description' && variantId === 'suggest';
+  pv.suggestMode = screenId === 'description' && ['suggest', 'suggested'].includes(variantId);
+  pv.suggestSuggested = screenId === 'description' && variantId === 'suggested';
   pv.suggestPrompt = false;
   pv.suggestSent = screenId === 'description' && variantId === 'sent';
 
@@ -347,7 +350,7 @@ function applyPreviewVariant(screenId, variantId) {
     pv.menuPage = 1;
   } else if (screenId === 'menu' && variantId === 'empty') {
     pv.emptyMenu = true;
-  } else if (screenId === 'description' && ['fresh', 'suggest', 'sent'].includes(variantId)) {
+  } else if (screenId === 'description' && ['fresh', 'suggest', 'suggested', 'sent'].includes(variantId)) {
     const cat = base()[0];
     if (cat) pv.categoryId = cat.id;
   } else if (screenId === 'description' && (variantId === 'change' || variantId === 'locked')) {
@@ -416,6 +419,7 @@ function previewGoMenuFor(categoryId) {
   pv.menuPage = index >= 0 ? Math.floor(index / PREVIEW_PAGE) : 0;
   pv.selected = null;
   pv.suggestMode = false;
+  pv.suggestSuggested = false;
   pv.suggestPrompt = false;
   pv.suggestSent = false;
 }
@@ -541,8 +545,18 @@ function previewDescription() {
     return tgMessage(cat.description ? tgFormat(prompt) : escapeText(prompt), rows, {photo: cat.media || ''});
   }
   if (pv.suggestMode) {
-    const item = effectiveButton('desc_suggest');
-    rows.push([tgButton('desc_suggest', `suggest:${cat.id}`, item.label, item.style)]);
+    if (pv.suggestSuggested) {
+      const example = cat.candidates?.[0]?.name || 'Анна Соколова';
+      let status = tgFill(txt('desc_suggested'), {name: example});
+      status = [status, txt('desc_suggest_locked')].filter(Boolean).join('\n');
+      if (status) {
+        status = cat.description ? tgFormat(status) : escapeText(status);
+        if (text.length + status.length + 2 <= 4096) text += '\n\n' + status;
+      }
+    } else {
+      const item = effectiveButton('desc_suggest');
+      rows.push([tgButton('desc_suggest', `suggest:${cat.id}`, item.label, item.style)]);
+    }
   } else if (current) {
     let status = tgFill(txt('desc_voted'), {name: current});
     if (locked) status = [status, txt('desc_locked')].filter(Boolean).join('\n');
@@ -619,6 +633,9 @@ function previewNoteText() {
     return 'В базе пока нет подходящих данных — в макете показан пример. Нажимайте кнопки, чтобы пройти сценарий целиком.';
   }
   if (pv.screen === 'description' && (pv.suggestMode || pv.suggestPrompt || pv.suggestSent)) {
+    if (pv.suggestSuggested) {
+      return 'Пример: участник уже предложил номинанта в этой номинации, повторное предложение закрыто.';
+    }
     return 'Пример режима предложки: кнопка голосования заменена кнопкой предложения, а участник вводит имя текстом.';
   }
   if (pv.screen === 'description' && pv.variant === 'change' && !state.revote) {
@@ -1222,12 +1239,14 @@ function handlePreviewAction(action, id) {
     pv.menuPage = 0;
     pv.categoryId = null;
     pv.suggestMode = false;
+    pv.suggestSuggested = false;
     pv.suggestPrompt = false;
     pv.suggestSent = false;
   } else if (action === 'home') {
     pv.screen = 'home';
     pv.variant = null;
     pv.suggestMode = false;
+    pv.suggestSuggested = false;
     pv.suggestPrompt = false;
     pv.suggestSent = false;
   } else if (action === 'mprev' || action === 'mnext') {
@@ -1238,17 +1257,20 @@ function handlePreviewAction(action, id) {
     pv.screen = 'description';
     pv.variant = null;
     pv.suggestMode = false;
+    pv.suggestSuggested = false;
     pv.suggestPrompt = false;
     pv.suggestSent = false;
   } else if (action === 'vote') {
     pv.categoryId = id;
     pv.screen = 'ballot';
     pv.variant = null;
+    pv.suggestSuggested = false;
     pv.suggestPrompt = false;
     pv.suggestSent = false;
     pv.selected = null;
     pv.ballotPage = 0;
   } else if (action === 'suggest') {
+    pv.suggestSuggested = false;
     pv.suggestPrompt = true;
     pv.variant = null;
   } else if (action === 'back') {

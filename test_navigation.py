@@ -220,10 +220,78 @@ class Chat(unittest.TestCase):
         with closing(run.db()) as c:
             stats = panel.state(c)['suggestions']
             self.assertEqual(stats, [
-                {'id': 1, 'name': 'Category',
-                 'names': ['Иван Петров', 'иван петров', 'Пётр', 'Пётр', 'Анна']},
-                {'id': 2, 'name': 'Категория 2', 'names': ['Анна']}])
+                {'id': 1, 'name': 'Category', 'items': [
+                    {'id': 1, 'name': 'Иван Петров'},
+                    {'id': 2, 'name': 'иван петров'},
+                    {'id': 3, 'name': 'Пётр'},
+                    {'id': 4, 'name': 'Пётр'},
+                    {'id': 5, 'name': 'Анна'}]},
+                {'id': 2, 'name': 'Категория 2', 'items': [
+                    {'id': 6, 'name': 'Анна'}]}])
         self.assertEqual(self.sent, 2)
+
+    def test_suggestion_once_and_delete(self):
+        with closing(run.db()) as c, c:
+            panel.modify(c, 'suggest', {'value': True})
+        for data in ['menu', 'c:1']:
+            self.click(data)
+        self.click('sg:1')
+        with closing(run.db()) as c:
+            run.handle_update(c, {'message': {'from': {'id': 42},
+                                              'chat': {'id': 42, 'type': 'private'},
+                                              'text': 'Иван'}})
+        self.assertEqual(self.source['text'], 'Предложение отправлено')
+        self.click('menu')
+        self.click('c:1')
+        self.assertIn('✓ Ваше предложение — Иван', self.source['text'])
+        self.assertIn('Повторное предложение недоступно.', self.source['text'])
+        self.assertEqual(self.controls(), ['back:1'])
+        with closing(run.db()) as c:
+            view, notice = voting.navigate(c, self.uid, 'sg:1', [[{'callback_data': 'sg:1'}]],
+                                           bot_id='1')
+            self.assertIn('уже предложили', notice)
+            self.assertNotIn('sg:1', [b['callback_data'] for row in
+                                      view['reply_markup']['inline_keyboard'] for b in row])
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM suggestion_pending').fetchone()[0], 0)
+        with closing(run.db()) as c, c:
+            c.execute("INSERT INTO suggestion_pending(user_id,bot_id,category_id) VALUES(?,?,1)",
+                      (self.uid, '1'))
+        with closing(run.db()) as c:
+            view, keep = voting.submit_suggestion(c, self.uid, 1, 'Пётр')
+            self.assertFalse(keep)
+            self.assertIn('уже предложили', view['text'])
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM suggestions').fetchone()[0], 1)
+        with closing(run.db()) as c, c:
+            panel.modify(c, 'suggest_once', {'value': False})
+        self.click('back:1')
+        self.click('c:1')
+        self.assertIn('sg:1', self.controls())
+        self.assertIn('✓ Ваше предложение — Иван', self.source['text'])
+        self.click('sg:1')
+        with closing(run.db()) as c:
+            run.handle_update(c, {'message': {'from': {'id': 42},
+                                              'chat': {'id': 42, 'type': 'private'},
+                                              'text': 'Пётр'}})
+        self.assertEqual(self.source['text'], 'Предложение отправлено')
+        with closing(run.db()) as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM suggestions').fetchone()[0], 2)
+        with closing(run.db()) as c:
+            groups = panel.state(c)['suggestions']
+            self.assertEqual([item['name'] for item in groups[0]['items']], ['Иван', 'Пётр'])
+            first, second = [item['id'] for item in groups[0]['items']]
+        with closing(run.db()) as c, c:
+            self.assertEqual(panel.modify(c, 'delete_suggestion', {'id': first}), {'ok': True})
+        with closing(run.db()) as c:
+            self.assertEqual(panel.state(c)['suggestions'],
+                             [{'id': 1, 'name': 'Category',
+                               'items': [{'id': second, 'name': 'Пётр'}]}])
+        with closing(run.db()) as c, c:
+            self.assertEqual(panel.modify(c, 'delete_suggestion', {'id': second}), {'ok': True})
+        with closing(run.db()) as c:
+            self.assertEqual(panel.state(c)['suggestions'], [])
+        with closing(run.db()) as c, c:
+            with self.assertRaises(panel.InvalidInput):
+                panel.modify(c, 'delete_suggestion', {'id': first})
 
     def test_proposal_prompt_keeps_nomination_media(self):
         with closing(run.db()) as c, c:

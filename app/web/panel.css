@@ -221,7 +221,8 @@ select {font:inherit;font-weight:400;color:inherit;height:46px}
 .suggest-group {margin-top:20px;padding-top:14px;border-top:1px solid var(--line)}
 .suggest-group:first-child {margin-top:0;padding-top:0;border-top:0}
 .suggest-group h3 {margin:0 0 8px;font-size:16px}
-.suggest-item {padding:9px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.suggest-item {display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.suggest-item span {min-width:0;padding:5px 0}
 #delivery:empty {display:none}
 #delivery {color:var(--sub);font-size:14px}
 #filters {grid-template-columns:repeat(4,minmax(0,1fr));align-items:end}

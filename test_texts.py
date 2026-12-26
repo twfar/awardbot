@@ -115,6 +115,7 @@ class TextTests(unittest.TestCase):
         self.assertIn('id="screenTabs"', html)
         self.assertIn('href="#suggestions"', html)
         self.assertIn('id="suggest"', html)
+        self.assertIn('id="suggestOnce"', html)
         self.assertIn('id="suggestGroups"', html)
         self.assertNotIn('id="suggestTop"', html)
         with closing(run.db()) as c:
@@ -403,6 +404,24 @@ class TextTests(unittest.TestCase):
             storage.initialize(c)
             self.assertEqual(c.execute("SELECT value FROM bot_texts WHERE key='menu_title'").fetchone()[0],
                              'Старое меню')
+
+    def test_suggestion_once_toggle_and_delete_api(self):
+        self.assertTrue(self.state()['suggest_once'])
+        self.assertEqual(self.post('suggest_once', {'value': False}), {'ok': True})
+        self.assertFalse(self.state()['suggest_once'])
+        for payload in ({}, {'value': 1}, {'value': 'false'}):
+            result = self.post('suggest_once', payload, 400)
+            self.assertTrue(result['error'])
+        with closing(run.db()) as c, c:
+            sid = c.execute('''INSERT INTO suggestions(user_id,category_id,name,name_key)
+                               VALUES('u',?,?,?)''', (self.cid, 'Анна', 'анна')).lastrowid
+        self.assertEqual(self.state()['suggestions'], [
+            {'id': self.cid, 'name': 'Первая', 'items': [{'id': sid, 'name': 'Анна'}]}])
+        self.assertEqual(self.post('delete_suggestion', {'id': sid}), {'ok': True})
+        self.assertEqual(self.state()['suggestions'], [])
+        for payload in ({'id': sid}, {'id': 'x'}, {}):
+            result = self.post('delete_suggestion', payload, 400)
+            self.assertTrue(result['error'])
 
     def test_failed_text_rolls_back_buttons(self):
         result = self.post('buttons', {

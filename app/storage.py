@@ -65,7 +65,7 @@ def initialize(c):
             c.execute('CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT)')
             c.executemany('INSERT OR IGNORE INTO settings(k,v) VALUES(?,?)', [
                 ('welcome', 'Добро пожаловать на премию!'), ('welcome_media', ''),
-                ('revote', 'false'), ('suggest_mode', 'false')])
+                ('revote', 'false'), ('suggest_mode', 'false'), ('suggest_once', 'true')])
             c.execute('CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY)')
             upgrade(c, 'categories', CATEGORIES, {
                 'pos': '0', 'description': "''", 'media': "''", 'style': "'default'"})

@@ -61,7 +61,8 @@ def state(c):
     return dict(users=users, categories=list(categories.values()), welcome=settings['welcome'],
                 welcome_media=settings.get('welcome_media', ''),
                 revote=settings['revote'] == 'true', total=sum(x['total'] for x in categories.values()),
-                suggest=settings.get('suggest_mode') == 'true', suggestions=suggestions(c),
+                suggest=settings.get('suggest_mode') == 'true',
+                suggest_once=settings.get('suggest_once') == 'true', suggestions=suggestions(c),
                 buttons=ui_buttons.load(c), button_screens=ui_buttons.catalog(),
                 texts=dict(texts), texts_disabled=sorted(texts.disabled),
                 text_screens=ui_texts.catalog())
@@ -69,11 +70,12 @@ def state(c):
 
 def suggestions(c):
     groups = {}
-    for cid, category, name in c.execute('''SELECT s.category_id, c.name, s.name
-                                            FROM suggestions s
-                                            JOIN categories c ON c.id=s.category_id
-                                            ORDER BY c.pos, c.id, s.id'''):
-        groups.setdefault(cid, {'id': cid, 'name': category, 'names': []})['names'].append(name)
+    for sid, cid, category, name in c.execute('''SELECT s.id, s.category_id, c.name, s.name
+                                                FROM suggestions s
+                                                JOIN categories c ON c.id=s.category_id
+                                                ORDER BY c.pos, c.id, s.id'''):
+        group = groups.setdefault(cid, {'id': cid, 'name': category, 'items': []})
+        group['items'].append({'id': sid, 'name': name})
     return list(groups.values())
 
 
@@ -117,6 +119,13 @@ def modify(c, operation, data):
             raise InvalidInput('Выберите режим предложки.')
         row = c.execute("UPDATE settings SET v=? WHERE k='suggest_mode'",
                         ('true' if data['value'] else 'false',))
+    elif operation == 'suggest_once':
+        if type(data.get('value')) is not bool:
+            raise InvalidInput('Выберите настройку повторных предложений.')
+        row = c.execute("UPDATE settings SET v=? WHERE k='suggest_once'",
+                        ('true' if data['value'] else 'false',))
+    elif operation == 'delete_suggestion':
+        row = c.execute('DELETE FROM suggestions WHERE id=?', (positive_id(data),))
     elif operation == 'buttons':
         items, text_items = data.get('buttons'), data.get('texts')
         for part in (items, text_items):
