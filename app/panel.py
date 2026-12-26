@@ -1,4 +1,5 @@
 """Admin panel queries. Only return information meant for the browser."""
+import json
 from urllib.parse import urlsplit
 
 try:
@@ -64,6 +65,7 @@ def state(c):
                 suggest=settings.get('suggest_mode') == 'true',
                 suggest_once=settings.get('suggest_once') == 'true', suggestions=suggestions(c),
                 buttons=ui_buttons.load(c), button_screens=ui_buttons.catalog(),
+                button_layout=ui_buttons.load_layout(c),
                 texts=dict(texts), texts_disabled=sorted(texts.disabled),
                 text_screens=ui_texts.catalog())
 
@@ -128,12 +130,13 @@ def modify(c, operation, data):
         row = c.execute('DELETE FROM suggestions WHERE id=?', (positive_id(data),))
     elif operation == 'buttons':
         items, text_items = data.get('buttons'), data.get('texts')
-        for part in (items, text_items):
+        layout = data.get('layout')
+        for part in (items, text_items, layout):
             if part is not None and not isinstance(part, dict):
                 raise InvalidInput('Проверьте формат данных.')
-        if not items and not text_items:
+        if not items and not text_items and not layout:
             raise InvalidInput('Нет изменений для сохранения.')
-        clean, clean_texts = [], []
+        clean, clean_texts, clean_layout = [], [], []
         if items:
             if len(items) > len(ui_buttons.DEFAULTS):
                 raise InvalidInput('Слишком много кнопок в одном запросе.')
@@ -153,6 +156,15 @@ def modify(c, operation, data):
                 if style not in ui_buttons.STYLES:
                     raise InvalidInput('Выберите цвет кнопки из списка.')
                 clean.append((key, value, style))
+        if layout:
+            if len(layout) > len(ui_buttons.DEFAULT_LAYOUT):
+                raise InvalidInput('Слишком много экранов в одном запросе.')
+            for screen_id, rows in layout.items():
+                try:
+                    clean_layout.append((screen_id, json.dumps(
+                        ui_buttons.clean_layout(screen_id, rows), ensure_ascii=False)))
+                except ValueError as error:
+                    raise InvalidInput(str(error)) from None
         if text_items:
             if len(text_items) > len(ui_texts.DEFAULTS):
                 raise InvalidInput('Слишком много текстов в одном запросе.')
@@ -173,11 +185,13 @@ def modify(c, operation, data):
                     raise InvalidInput(str(error)) from None
         c.executemany('''INSERT INTO bot_buttons(key,label,style) VALUES(?,?,?)
                          ON CONFLICT(key) DO UPDATE SET label=excluded.label,style=excluded.style''', clean)
+        c.executemany('''INSERT INTO bot_layout(screen,rows) VALUES(?,?)
+                         ON CONFLICT(screen) DO UPDATE SET rows=excluded.rows''', clean_layout)
         c.executemany('''INSERT INTO bot_texts(key,value,enabled) VALUES(?,?,?)
                          ON CONFLICT(key) DO UPDATE SET value=excluded.value,enabled=excluded.enabled''', clean_texts)
         texts = ui_texts.load(c)
-        return {'ok': True, 'buttons': ui_buttons.load(c), 'texts': dict(texts),
-                'texts_disabled': sorted(texts.disabled)}
+        return {'ok': True, 'buttons': ui_buttons.load(c), 'layout': ui_buttons.load_layout(c),
+                'texts': dict(texts), 'texts_disabled': sorted(texts.disabled)}
     elif operation == 'reset_buttons':
         keys = data.get('keys')
         if keys is None:
@@ -190,7 +204,9 @@ def modify(c, operation, data):
         else:
             raise InvalidInput('Проверьте список кнопок.')
         c.executemany('DELETE FROM bot_buttons WHERE key=?', [(key,) for key in clean])
-        return {'ok': True, 'buttons': ui_buttons.load(c)}
+        if keys is None:
+            c.execute('DELETE FROM bot_layout')
+        return {'ok': True, 'buttons': ui_buttons.load(c), 'layout': ui_buttons.load_layout(c)}
     elif operation == 'reset_texts':
         keys = data.get('keys')
         if keys is None:

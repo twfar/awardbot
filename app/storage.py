@@ -90,6 +90,12 @@ def initialize(c):
                            for key, item in ui_buttons.DEFAULTS.items()])
             c.execute('DELETE FROM bot_buttons WHERE key NOT IN (%s)'
                       % ','.join('?' * len(ui_buttons.DEFAULTS)), tuple(ui_buttons.DEFAULTS))
+            c.execute('''CREATE TABLE IF NOT EXISTS bot_layout (
+                screen TEXT PRIMARY KEY,
+                rows TEXT NOT NULL)''')
+            c.execute('DELETE FROM bot_layout WHERE screen NOT IN (%s)'
+                      % ','.join('?' * len(ui_buttons.DEFAULT_LAYOUT)),
+                      tuple(ui_buttons.DEFAULT_LAYOUT))
             c.execute('''CREATE TABLE IF NOT EXISTS bot_texts (
                 key TEXT PRIMARY KEY, value TEXT NOT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)))''')

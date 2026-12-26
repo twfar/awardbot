@@ -84,12 +84,15 @@ class ButtonTests(unittest.TestCase):
     def test_defaults_catalog_and_assets(self):
         state = self.state()
         self.assertEqual(state['buttons'], ui_buttons.DEFAULTS)
+        self.assertEqual(state['button_layout'], ui_buttons.DEFAULT_LAYOUT)
         screens = state['button_screens']
         self.assertEqual([screen['id'] for screen in screens], ['home', 'menu', 'description', 'ballot'])
         self.assertEqual([screen['title'] for screen in screens],
                          ['Приветствие', 'Меню номинаций', 'Номинация', 'Выбор номинанта'])
         keys = [item['key'] for screen in screens for item in screen['items']]
         self.assertEqual(set(keys), set(ui_buttons.DEFAULTS))
+        for screen in screens:
+            self.assertEqual(screen['layout'], ui_buttons.DEFAULT_LAYOUT[screen['id']])
         self.assertEqual(len(keys), len(set(keys)))
         for screen in screens:
             self.assertTrue(screen['note'])
@@ -123,6 +126,18 @@ class ButtonTests(unittest.TestCase):
             ('buttons', {'buttons': {'home_open': {'label': 5, 'style': 'default'}}}),
             ('buttons', {'buttons': {'home_open': {'label': 'ok', 'style': 'gold'}}}),
             ('buttons', {'buttons': {f'k{i}': {'label': 'ok', 'style': 'default'} for i in range(14)}}),
+            ('buttons', {'layout': []}),
+            ('buttons', {'layout': {}}),
+            ('buttons', {'layout': {'unknown': [['home_open']]}}),
+            ('buttons', {'layout': {'home': []}}),
+            ('buttons', {'layout': {'home': 'home_open'}}),
+            ('buttons', {'layout': {'home': [['home_open'], []]}}),
+            ('buttons', {'layout': {'home': [['home_open'], 'bad']}}),
+            ('buttons', {'layout': {'home': [['home_open', 'menu_home', 'desc_back']]}}),
+            ('buttons', {'layout': {'home': [['home_open'], ['home_open']]}}),
+            ('buttons', {'layout': {'home': [['menu_home']]}}),
+            ('buttons', {'layout': {'home': [[5]]}}),
+            ('buttons', {'layout': {'home': [['home_open']], 'menu': [['menu_home']], 'bad': [['home_open']]}}),
             ('reset_buttons', {'keys': 'home_open'}),
             ('reset_buttons', {'keys': []}),
             ('reset_buttons', {'keys': ['unknown']}),
@@ -135,6 +150,7 @@ class ButtonTests(unittest.TestCase):
                 self.assertIsInstance(result.get('error'), str)
                 self.assertTrue(result['error'])
         self.assertEqual(self.state()['buttons'], ui_buttons.DEFAULTS)
+        self.assertEqual(self.state()['button_layout'], ui_buttons.DEFAULT_LAYOUT)
         with closing(run.db()) as c:
             rows = dict(c.execute('SELECT key,label FROM bot_buttons'))
             self.assertTrue(all(label == ui_buttons.DEFAULTS[key]['label'] for key, label in rows.items()))
@@ -292,6 +308,89 @@ class ButtonTests(unittest.TestCase):
                              (expected['ballot_confirm']['label'], expected['ballot_confirm']['style']))
             self.assertIn('Сейчас ваш голос — ' + first_name, picked['text'])
             self.assertIn('Ваш выбор — ' + second_name, picked['text'])
+
+    def test_button_layout_persists_and_renders(self):
+        layout = {
+            'home': [['home_open']],
+            'menu': [['menu_next', 'menu_home'], ['menu_prev']],
+            'description': [['desc_vote', 'desc_back'], ['desc_change'],
+                            ['desc_suggest'], ['suggest_back']],
+            'ballot': [['ballot_confirm', 'ballot_back'],
+                       ['ballot_prev'], ['ballot_next']],
+        }
+        saved = self.post('buttons', {'layout': layout})
+        self.assertTrue(saved['ok'])
+        self.assertEqual(saved['layout'], layout)
+        self.assertEqual(self.state()['button_layout'], layout)
+        run.init()
+        self.assertEqual(self.state()['button_layout'], layout)
+        with closing(run.db()) as c:
+            home = voting.home(c)
+            self.assertEqual(len(home['reply_markup']['inline_keyboard']), 1)
+
+            menu = voting.menu(c, 'guest')
+            rows = menu['reply_markup']['inline_keyboard']
+            self.assertEqual([b['callback_data'] for b in rows[10]], ['m:1', 'home'])
+            second = voting.menu(c, 'guest', page=1)['reply_markup']['inline_keyboard']
+            self.assertEqual([b['callback_data'] for b in second[2]], ['home'])
+            self.assertEqual([b['callback_data'] for b in second[3]], ['m:0'])
+            self.assertEqual(len(second), 4)
+
+            menu_kbd = menu['reply_markup']['inline_keyboard']
+            description, notice = voting.navigate(c, 'guest', f'c:{self.cid}', menu_kbd)
+            self.assertEqual(notice, '')
+            rows = description['reply_markup']['inline_keyboard']
+            self.assertEqual([[b['callback_data'] for b in row] for row in rows],
+                             [[f'p:{self.cid}:0', f'back:{self.cid}']])
+
+            ballot, notice = voting.navigate(c, 'guest', f'p:{self.cid}:0', rows)
+            self.assertEqual(notice, '')
+            rows = ballot['reply_markup']['inline_keyboard']
+            choice = rows[0][0]['callback_data']
+            selected, notice = voting.navigate(c, 'guest', choice, rows)
+            self.assertEqual(notice, '')
+            rows = selected['reply_markup']['inline_keyboard']
+            self.assertTrue(rows[10][0]['callback_data'].startswith(f'ok:{self.cid}:'))
+            self.assertEqual([b['callback_data'] for b in rows[10][1:]],
+                             [f'back:{self.cid}'])
+            self.assertEqual([b['callback_data'][:2] for b in rows[11]], ['p:'])
+
+            # Corrupt saved layouts fall back to defaults per screen.
+            c.execute("UPDATE bot_layout SET rows='not json' WHERE screen='menu'")
+            c.execute("UPDATE bot_layout SET rows='[[\"home_open\",\"menu_home\"]]' WHERE screen='home'")
+            c.commit()
+            self.assertEqual(ui_buttons.load_layout(c)['menu'], ui_buttons.DEFAULT_LAYOUT['menu'])
+            self.assertEqual(ui_buttons.load_layout(c)['home'], ui_buttons.DEFAULT_LAYOUT['home'])
+
+        # Resetting one button keeps the layout; a full reset drops custom layouts.
+        single = self.post('reset_buttons', {'keys': ['home_open']})
+        self.assertEqual(single['layout']['description'], layout['description'])
+        reset = self.post('reset_buttons', {})
+        self.assertEqual(reset['layout'], ui_buttons.DEFAULT_LAYOUT)
+        self.assertEqual(self.state()['button_layout'], ui_buttons.DEFAULT_LAYOUT)
+        with closing(run.db()) as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM bot_layout').fetchone()[0], 0)
+
+    def test_nomination_media_on_ballot(self):
+        with closing(run.db()) as c, c:
+            c.execute("UPDATE categories SET media='/uploads/photo.jpg' WHERE id=?", (self.cid,))
+        with closing(run.db()) as c:
+            ballot = voting.ballot(c, 'guest', self.cid)
+            self.assertEqual(ballot['photo'], '/uploads/photo.jpg')
+            self.assertNotIn('link_preview_options', ballot)
+            with c:
+                c.execute("UPDATE categories SET media='https://example.org/photo.jpg' WHERE id=?",
+                          (self.cid,))
+            ballot = voting.ballot(c, 'guest', self.cid)
+            self.assertNotIn('photo', ballot)
+            self.assertEqual(ballot['link_preview_options']['url'],
+                             'https://example.org/photo.jpg')
+            view, notice = voting.navigate(
+                c, 'guest', f'p:{self.cid}:0',
+                [[{'callback_data': f'p:{self.cid}:0'}]])
+            self.assertEqual(notice, '')
+            self.assertEqual(view['link_preview_options']['url'],
+                             'https://example.org/photo.jpg')
 
     def test_label_limit_and_reset(self):
         label64 = 'Я' * 64

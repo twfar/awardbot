@@ -78,6 +78,8 @@ let buttonSelected = null;
 let textSelected = null;
 let buttonDrafts = new Map();
 let textDrafts = new Map();
+let layoutDrafts = new Map();
+let layoutDrag = null;
 let buttonBusy = false;
 let previewReady = false;
 let toastFlash = null;
@@ -134,7 +136,7 @@ function mergedScreens() {
   for (const screen of buttonScreens()) {
     const entry = {
       id: screen.id, title: screen.title, icon: screen.icon, note: screen.note,
-      variant: screen.variant, dynamic: screen.dynamic,
+      variant: screen.variant, dynamic: screen.dynamic, layout: screen.layout,
       buttonItems: screen.items, textItems: [], textsTitle: ''
     };
     list.push(entry);
@@ -149,7 +151,7 @@ function mergedScreens() {
     }
     const entry = {
       id: group.id, title: group.title, icon: group.icon, note: group.note,
-      variant: group.variant, dynamic: null,
+      variant: group.variant, dynamic: null, layout: null,
       buttonItems: [], textItems: group.items, textsTitle: group.texts_title || 'Тексты'
     };
     list.push(entry);
@@ -200,6 +202,41 @@ function setButtonDraft(key, patch) {
   const saved = savedButton(key);
   if (next.label === saved.label && next.style === saved.style) buttonDrafts.delete(key);
   else buttonDrafts.set(key, next);
+}
+function cloneLayout(rows) {
+  return (rows || []).map(row => row.slice());
+}
+function savedLayout(screenId) {
+  const screen = screenDef(screenId);
+  return state?.button_layout?.[screenId] || screen?.layout || [];
+}
+function effectiveLayout(screenId) {
+  return layoutDrafts.has(screenId) ? layoutDrafts.get(screenId) : savedLayout(screenId);
+}
+function isLayoutDirty(screenId) {
+  const draft = layoutDrafts.get(screenId);
+  if (!draft) return false;
+  return JSON.stringify(draft) !== JSON.stringify(savedLayout(screenId));
+}
+function dirtyLayoutScreens() {
+  return [...layoutDrafts.keys()].filter(isLayoutDirty);
+}
+function setLayoutDraft(screenId, rows) {
+  const clean = cloneLayout(rows).filter(row => row.length);
+  if (JSON.stringify(clean) === JSON.stringify(savedLayout(screenId))) layoutDrafts.delete(screenId);
+  else layoutDrafts.set(screenId, clean);
+}
+function previewFixedRows(screenId, buttons) {
+  const rows = [];
+  for (const row of effectiveLayout(screenId)) {
+    const out = [];
+    for (const key of row) {
+      const html = typeof buttons[key] === 'function' ? buttons[key]() : buttons[key];
+      if (html) out.push(html);
+    }
+    if (out.length) rows.push(out);
+  }
+  return rows;
 }
 function savedText(key) {
   const item = textItem(key);
@@ -259,7 +296,8 @@ function screenDirtyCount(screenId) {
   const screen = screenDef(screenId);
   if (!screen) return 0;
   return screen.buttonItems.filter(item => isButtonDirty(item.key)).length
-    + screen.textItems.filter(item => isTextDirty(item.key)).length;
+    + screen.textItems.filter(item => isTextDirty(item.key)).length
+    + (isLayoutDirty(screenId) ? 1 : 0);
 }
 function screenPartsLabel(screen) {
   const parts = [];
@@ -486,7 +524,10 @@ function tgMessage(textHtml, rows, options = {}) {
 function previewHome() {
   const raw = (state.welcome || '').trim() ? state.welcome : 'Добро пожаловать на премию!';
   const item = effectiveButton('home_open');
-  return tgMessage(tgFormat(raw), [[tgButton('home_open', 'menu', item.label, item.style)]], {photo: state.welcome_media || ''});
+  const rows = previewFixedRows('home', {
+    home_open: () => tgButton('home_open', 'menu', item.label, item.style)
+  });
+  return tgMessage(tgFormat(raw), rows, {photo: state.welcome_media || ''});
 }
 
 function previewMenu() {
@@ -504,20 +545,14 @@ function previewMenu() {
     }
     return [tgButton(null, `open:${cat.id}`, label, style)];
   });
-  if (pages > 1) {
-    const row = [];
-    if (page > 0) {
-      const item = effectiveButton('menu_prev');
-      row.push(tgButton('menu_prev', 'mprev', item.label, item.style));
-    }
-    if (page + 1 < pages) {
-      const item = effectiveButton('menu_next');
-      row.push(tgButton('menu_next', 'mnext', item.label, item.style));
-    }
-    if (row.length) rows.push(row);
-  }
+  const prev = effectiveButton('menu_prev');
+  const next = effectiveButton('menu_next');
   const home = effectiveButton('menu_home');
-  rows.push([tgButton('menu_home', 'home', home.label, home.style)]);
+  rows.push(...previewFixedRows('menu', {
+    menu_prev: () => page > 0 ? tgButton('menu_prev', 'mprev', prev.label, prev.style) : null,
+    menu_next: () => page + 1 < pages ? tgButton('menu_next', 'mnext', next.label, next.style) : null,
+    menu_home: () => tgButton('menu_home', 'home', home.label, home.style)
+  }));
   const done = cats.reduce((count, cat) => count + (pv.votes.has(cat.id) ? 1 : 0), 0);
   const heading = txt('menu_title') + (pages > 1 ? tgFill(txt('pager'), {page: page + 1, pages}) : '');
   const progress = cats.length ? tgFill(txt('menu_progress'), {done, total: cats.length}) : txt('menu_empty');
@@ -535,13 +570,17 @@ function previewDescription() {
   const rows = [];
   if (pv.suggestSent) {
     const item = effectiveButton('suggest_back');
-    rows.push([tgButton('suggest_back', 'menu', item.label, item.style)]);
+    rows.push(...previewFixedRows('description', {
+      suggest_back: () => tgButton('suggest_back', 'menu', item.label, item.style)
+    }));
     return tgMessage(escapeText(txt('suggest_sent') || 'Предложение отправлено'), rows);
   }
   if (pv.suggestPrompt) {
     const prompt = tgFill(txt('suggest_prompt'), {category: cat.name}) || cat.name;
     const back = effectiveButton('desc_back');
-    rows.push([tgButton('desc_back', `back:${cat.id}`, back.label, back.style)]);
+    rows.push(...previewFixedRows('description', {
+      desc_back: () => tgButton('desc_back', `back:${cat.id}`, back.label, back.style)
+    }));
     return tgMessage(cat.description ? tgFormat(prompt) : escapeText(prompt), rows, {photo: cat.media || ''});
   }
   if (pv.suggestMode) {
@@ -553,9 +592,6 @@ function previewDescription() {
         status = cat.description ? tgFormat(status) : escapeText(status);
         if (text.length + status.length + 2 <= 4096) text += '\n\n' + status;
       }
-    } else {
-      const item = effectiveButton('desc_suggest');
-      rows.push([tgButton('desc_suggest', `suggest:${cat.id}`, item.label, item.style)]);
     }
   } else if (current) {
     let status = tgFill(txt('desc_voted'), {name: current});
@@ -567,12 +603,18 @@ function previewDescription() {
       else rows.push([tgButton(null, `back:${cat.id}`, '✓ ' + current, 'success')]);
     }
   }
-  if (!pv.suggestMode && !locked) {
-    const item = effectiveButton(current ? 'desc_change' : 'desc_vote');
-    rows.push([tgButton(current ? 'desc_change' : 'desc_vote', `vote:${cat.id}`, item.label, item.style)]);
-  }
   const back = effectiveButton('desc_back');
-  rows.push([tgButton('desc_back', `back:${cat.id}`, back.label, back.style)]);
+  const suggest = effectiveButton('desc_suggest');
+  const vote = effectiveButton(current ? 'desc_change' : 'desc_vote');
+  rows.push(...previewFixedRows('description', {
+    desc_suggest: () => pv.suggestMode && !pv.suggestSuggested
+      ? tgButton('desc_suggest', `suggest:${cat.id}`, suggest.label, suggest.style) : null,
+    desc_change: () => !pv.suggestMode && !locked && current
+      ? tgButton('desc_change', `vote:${cat.id}`, vote.label, vote.style) : null,
+    desc_vote: () => !pv.suggestMode && !locked && !current
+      ? tgButton('desc_vote', `vote:${cat.id}`, vote.label, vote.style) : null,
+    desc_back: () => tgButton('desc_back', `back:${cat.id}`, back.label, back.style)
+  }));
   return tgMessage(text, rows, {photo: cat.media || ''});
 }
 
@@ -594,32 +636,26 @@ function previewBallot() {
   const vote = pv.votes.get(cat.id);
   const current = vote?.kind === 'vote' ? vote.name : null;
   let title = [cat.name, people.length ? txt('ballot_title') : txt('ballot_empty')].filter(Boolean).join('\n\n') || '\u200b';
-  if (pages > 1) {
-    title += tgFill(txt('pager'), {page: page + 1, pages});
-    const row = [];
-    if (page > 0) {
-      const item = effectiveButton('ballot_prev');
-      row.push(tgButton('ballot_prev', 'bprev', item.label, item.style));
-    }
-    if (page + 1 < pages) {
-      const item = effectiveButton('ballot_next');
-      row.push(tgButton('ballot_next', 'bnext', item.label, item.style));
-    }
-    if (row.length) rows.push(row);
-  }
+  if (pages > 1) title += tgFill(txt('pager'), {page: page + 1, pages});
   if (current) {
     const hint = tgFill(txt('ballot_current'), {name: current});
     if (hint) title += '\n\n' + hint;
   }
+  const prev = effectiveButton('ballot_prev');
+  const next = effectiveButton('ballot_next');
   const back = effectiveButton('ballot_back');
-  rows.push([tgButton('ballot_back', `back:${cat.id}`, back.label, back.style)]);
+  const confirm = effectiveButton('ballot_confirm');
   if (selected) {
     const hint = tgFill(txt('ballot_pick'), {name: names.get(selected)});
     if (hint) title += '\n\n' + hint;
-    const item = effectiveButton('ballot_confirm');
-    rows.push([tgButton('ballot_confirm', 'confirm', item.label, item.style)]);
   }
-  return tgMessage(escapeText(title), rows);
+  rows.push(...previewFixedRows('ballot', {
+    ballot_prev: () => page > 0 ? tgButton('ballot_prev', 'bprev', prev.label, prev.style) : null,
+    ballot_next: () => page + 1 < pages ? tgButton('ballot_next', 'bnext', next.label, next.style) : null,
+    ballot_back: () => tgButton('ballot_back', `back:${cat.id}`, back.label, back.style),
+    ballot_confirm: () => selected ? tgButton('ballot_confirm', 'confirm', confirm.label, confirm.style) : null
+  }));
+  return tgMessage(escapeText(title), rows, {photo: cat.media || ''});
 }
 
 function previewNoteText() {
@@ -764,6 +800,89 @@ function welcomeCardHtml() {
   </div>`;
 }
 
+function layoutCardHtml(key, screenId) {
+  const item = buttonItem(key);
+  const value = effectiveButton(key);
+  if (!item) return '';
+  return `<div class="be-layout-card" draggable="true" data-layout-key="${escapeAttr(key)}" data-layout-screen="${escapeAttr(screenId)}" title="Перетащите, чтобы поменять местами или объединить в ряд">
+    <span class="be-layout-grip" aria-hidden="true">${icon('grip')}</span>
+    <span class="be-layout-sample st-${value.style}${value.label.trim() ? '' : ' is-empty'}">${escapeText(value.label.trim() ? value.label : 'Без текста')}</span>
+    <small>${escapeText(item.title)}</small>
+  </div>`;
+}
+function layoutEditorHtml(screen) {
+  if (!screen.buttonItems.length) return '';
+  const rows = effectiveLayout(screen.id);
+  const rowsHtml = rows.map((row, rowIndex) => {
+    const cells = [row[0] || null, row[1] || null].map((key, cellIndex) => key
+      ? layoutCardHtml(key, screen.id)
+      : `<div class="be-layout-slot" data-layout-slot="${rowIndex}:${cellIndex}" data-layout-anchor="${escapeAttr(row[0] || '')}" data-layout-screen="${escapeAttr(screen.id)}" title="Перетащите сюда кнопку, чтобы поставить её в этот ряд">+</div>`).join('');
+    const split = row.length === 2
+      ? `<button type="button" class="be-layout-split" data-layout-split="${escapeAttr(row[1])}" title="Вынести кнопку в отдельную строку">Разъединить</button>`
+      : '';
+    return `<div class="be-layout-row-wrap">
+      <div class="be-layout-row">${cells}</div>
+      ${split}
+    </div>`;
+  }).join('');
+  return `<div class="be-layout" data-layout-editor="${escapeAttr(screen.id)}">
+    <div class="be-layout-head">
+      <b>Раскладка кнопок</b>
+      <small>Перетащите кнопку на другую, чтобы поменять их местами, на «+» — чтобы поставить рядом в одном ряду (до двух кнопок), на нижнюю область — чтобы вынести в отдельный ряд.</small>
+    </div>
+    <div class="be-layout-grid">${rowsHtml}</div>
+    <div class="be-layout-new" data-layout-slot="new" data-layout-screen="${escapeAttr(screen.id)}">Перетащите сюда кнопку, чтобы вынести её в отдельную строку</div>
+  </div>`;
+}
+
+function layoutPosition(rows, key) {
+  for (let r = 0; r < rows.length; r++) {
+    const c = rows[r].indexOf(key);
+    if (c >= 0) return [r, c];
+  }
+  return null;
+}
+function layoutSwapKeys(screenId, a, b) {
+  if (a === b) return;
+  const rows = cloneLayout(effectiveLayout(screenId));
+  const pa = layoutPosition(rows, a), pb = layoutPosition(rows, b);
+  if (!pa || !pb) return;
+  rows[pa[0]][pa[1]] = b;
+  rows[pb[0]][pb[1]] = a;
+  setLayoutDraft(screenId, rows);
+}
+function removeLayoutKey(rows, key) {
+  const pos = layoutPosition(rows, key);
+  if (!pos) return false;
+  rows[pos[0]].splice(pos[1], 1);
+  if (!rows[pos[0]].length) rows.splice(pos[0], 1);
+  return true;
+}
+function layoutJoinKey(screenId, key, anchorKey) {
+  if (!anchorKey || key === anchorKey) return;
+  const rows = cloneLayout(effectiveLayout(screenId));
+  if (!removeLayoutKey(rows, key)) return;
+  const anchor = layoutPosition(rows, anchorKey);
+  if (!anchor) return;
+  if (rows[anchor[0]].length < 2) rows[anchor[0]].push(key);
+  else rows.splice(anchor[0] + 1, 0, [key]);
+  setLayoutDraft(screenId, rows);
+}
+function layoutNewRow(screenId, key) {
+  const rows = cloneLayout(effectiveLayout(screenId));
+  if (!removeLayoutKey(rows, key)) return;
+  rows.push([key]);
+  setLayoutDraft(screenId, rows);
+}
+function layoutSplitKey(screenId, key) {
+  const rows = cloneLayout(effectiveLayout(screenId));
+  const pos = layoutPosition(rows, key);
+  if (!pos || rows[pos[0]].length < 2) return;
+  rows[pos[0]].splice(pos[1], 1);
+  rows.splice(pos[0] + 1, 0, [key]);
+  setLayoutDraft(screenId, rows);
+}
+
 function buttonItemHtml(item) {
   const key = item.key;
   const value = effectiveButton(key);
@@ -875,7 +994,8 @@ function renderScreenHeader() {
 function renderButtonList() {
   const screen = screenDef(buttonScreen);
   if (!screen) return;
-  let html = screen.buttonItems.map(buttonItemHtml).join('');
+  let html = layoutEditorHtml(screen);
+  html += screen.buttonItems.map(buttonItemHtml).join('');
   if (screen.id === 'home') html += welcomeCardHtml();
   html += buttonDynamicHtml(screen);
   html += textListHtml(screen);
@@ -885,12 +1005,14 @@ function renderButtonList() {
 function renderSavebar() {
   const keys = dirtyButtonKeys();
   const textKeys = dirtyTextKeys();
+  const layoutScreens = dirtyLayoutScreens();
   const invalidButton = keys.find(key => !normalizeLabel(effectiveButton(key).label));
   const invalidText = textKeys.find(key => textError(key));
-  const dirty = keys.length > 0 || textKeys.length > 0;
+  const dirty = keys.length > 0 || textKeys.length > 0 || layoutScreens.length > 0;
   const parts = [];
   if (keys.length) parts.push(plural(keys.length, 'кнопка', 'кнопки', 'кнопок'));
   if (textKeys.length) parts.push(plural(textKeys.length, 'текст', 'текста', 'текстов'));
+  if (layoutScreens.length) parts.push(plural(layoutScreens.length, 'раскладка', 'раскладки', 'раскладок'));
   const text = $('beDirty');
   text.textContent = invalidButton ? 'Заполните текст кнопки'
     : invalidText ? textError(invalidText)
@@ -931,6 +1053,12 @@ function updateOpenButtonItem(key) {
   item.querySelector('.be-default').disabled = isAtDefault(key);
   item.classList.toggle('dirty', isButtonDirty(key));
   item.querySelector('.be-flag').hidden = !isButtonDirty(key);
+  for (const card of document.querySelectorAll(`.be-layout-card[data-layout-key="${CSS.escape(key)}"]`)) {
+    const label = card.querySelector('.be-layout-sample');
+    if (!label) continue;
+    label.textContent = value.label.trim() ? value.label : 'Без текста';
+    label.className = `be-layout-sample st-${value.style}${value.label.trim() ? '' : ' is-empty'}`;
+  }
 }
 
 function updateTextItem(key) {
@@ -995,6 +1123,22 @@ $('screenTabs').addEventListener('click', event => {
 });
 
 $('buttonList').addEventListener('click', event => {
+  const split = event.target.closest('[data-layout-split]');
+  if (split) {
+    layoutSplitKey(buttonScreen, split.dataset.layoutSplit);
+    renderButtonEditor();
+    return;
+  }
+  const layoutCard = event.target.closest('.be-layout-card');
+  if (layoutCard) {
+    const key = layoutCard.dataset.layoutKey;
+    if (key !== buttonSelected) {
+      buttonSelected = key;
+      applyPreviewForButton(key);
+      renderButtonEditor();
+    }
+    return;
+  }
   const head = event.target.closest('.be-item-head');
   if (head) {
     const key = head.dataset.button;
@@ -1036,6 +1180,59 @@ $('buttonList').addEventListener('click', event => {
       input.dispatchEvent(new Event('input', {bubbles: true}));
     }
   }
+});
+
+function clearLayoutOver() {
+  $('buttonList').querySelectorAll('.is-over').forEach(node => node.classList.remove('is-over'));
+}
+$('buttonList').addEventListener('dragstart', event => {
+  const card = event.target.closest('.be-layout-card');
+  if (!card || buttonBusy) return;
+  layoutDrag = {key: card.dataset.layoutKey, screen: card.dataset.layoutScreen || buttonScreen};
+  card.classList.add('is-dragging');
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', layoutDrag.key);
+  }
+});
+$('buttonList').addEventListener('dragover', event => {
+  if (!layoutDrag) return;
+  const target = event.target.closest('.be-layout-card, [data-layout-slot]');
+  if (!target) return;
+  if (target.dataset.layoutScreen && target.dataset.layoutScreen !== layoutDrag.screen) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+  clearLayoutOver();
+  if (target.classList.contains('be-layout-card') && target.dataset.layoutKey === layoutDrag.key) return;
+  target.classList.add('is-over');
+});
+$('buttonList').addEventListener('dragleave', event => {
+  if (!event.relatedTarget || !$('buttonList').contains(event.relatedTarget)) clearLayoutOver();
+});
+$('buttonList').addEventListener('drop', event => {
+  if (!layoutDrag) return;
+  const target = event.target.closest('.be-layout-card, [data-layout-slot]');
+  if (!target) return;
+  if (target.dataset.layoutScreen && target.dataset.layoutScreen !== layoutDrag.screen) return;
+  event.preventDefault();
+  const {key, screen} = layoutDrag;
+  if (target.dataset.layoutKey) {
+    if (target.dataset.layoutKey !== key) layoutSwapKeys(screen, key, target.dataset.layoutKey);
+  } else if (target.dataset.layoutSlot === 'new') {
+    layoutNewRow(screen, key);
+  } else if (target.dataset.layoutAnchor) {
+    layoutJoinKey(screen, key, target.dataset.layoutAnchor);
+  }
+  clearLayoutOver();
+  layoutDrag = null;
+  buttonSelected = key;
+  applyPreviewForButton(key);
+  renderButtonEditor();
+});
+$('buttonList').addEventListener('dragend', () => {
+  clearLayoutOver();
+  $('buttonList').querySelectorAll('.is-dragging').forEach(node => node.classList.remove('is-dragging'));
+  layoutDrag = null;
 });
 
 $('buttonList').addEventListener('input', event => {
@@ -1097,9 +1294,10 @@ $('buttonList').addEventListener('focusout', event => {
 });
 
 $('beDiscard').onclick = () => {
-  if (buttonBusy || (!buttonDrafts.size && !textDrafts.size)) return;
+  if (buttonBusy || (!buttonDrafts.size && !textDrafts.size && !layoutDrafts.size)) return;
   buttonDrafts.clear();
   textDrafts.clear();
+  layoutDrafts.clear();
   renderButtonEditor();
   notify('Несохранённые изменения отменены');
 };
@@ -1108,7 +1306,8 @@ $('beSave').onclick = async () => {
   if (buttonBusy) return;
   const keys = dirtyButtonKeys();
   const textKeys = dirtyTextKeys();
-  if (!keys.length && !textKeys.length) return;
+  const layoutScreens = dirtyLayoutScreens();
+  if (!keys.length && !textKeys.length && !layoutScreens.length) return;
   const payload = {};
   if (keys.length) {
     payload.buttons = {};
@@ -1126,6 +1325,10 @@ $('beSave').onclick = async () => {
       }
       payload.buttons[key] = {label, style: value.style};
     }
+  }
+  if (layoutScreens.length) {
+    payload.layout = {};
+    for (const screenId of layoutScreens) payload.layout[screenId] = effectiveLayout(screenId);
   }
   if (textKeys.length) {
     payload.texts = {};
@@ -1148,6 +1351,7 @@ $('beSave').onclick = async () => {
   try {
     const result = await api('buttons', payload);
     state.buttons = result.buttons;
+    if (result.layout) state.button_layout = result.layout;
     if (result.texts) state.texts = result.texts;
     if (result.texts_disabled) state.texts_disabled = result.texts_disabled;
     for (const key of keys) {
@@ -1166,6 +1370,14 @@ $('beSave').onclick = async () => {
       if (draft.value === saved.value && draft.enabled === saved.enabled) textDrafts.delete(key);
       else if (draft.value === sent.value && draft.enabled === sent.enabled) textDrafts.set(key, saved);
     }
+    for (const screenId of layoutScreens) {
+      const draft = layoutDrafts.get(screenId);
+      const sent = payload.layout[screenId];
+      const saved = result.layout?.[screenId] || sent;
+      if (!draft) continue;
+      if (JSON.stringify(draft) === JSON.stringify(saved)) layoutDrafts.delete(screenId);
+      else if (JSON.stringify(draft) === JSON.stringify(sent)) layoutDrafts.set(screenId, cloneLayout(saved));
+    }
     buttonBusy = false;
     renderButtonEditor();
     notify('Изменения сохранены');
@@ -1178,7 +1390,7 @@ $('beSave').onclick = async () => {
 
 $('buttonsResetAll').onclick = async event => {
   if (buttonBusy) return;
-  if (!confirm('Вернуть все кнопки и тексты бота к исходным? Номинации, номинанты и приветствие не изменятся.')) return;
+  if (!confirm('Вернуть все кнопки, тексты и раскладку бота к исходным? Номинации, номинанты и приветствие не изменятся.')) return;
   const control = $('buttonsResetAll');
   control.disabled = true;
   buttonBusy = true;
@@ -1187,10 +1399,12 @@ $('buttonsResetAll').onclick = async event => {
     const buttons = await api('reset_buttons', {});
     const texts = await api('reset_texts', {});
     state.buttons = buttons.buttons;
+    if (buttons.layout) state.button_layout = buttons.layout;
     state.texts = texts.texts;
     state.texts_disabled = texts.texts_disabled || [];
     buttonDrafts.clear();
     textDrafts.clear();
+    layoutDrafts.clear();
     buttonBusy = false;
     applyPreviewForSelection();
     renderButtonEditor();
@@ -1299,7 +1513,7 @@ function handlePreviewAction(action, id) {
 }
 
 window.addEventListener('beforeunload', event => {
-  if (!dirtyButtonKeys().length && !dirtyTextKeys().length) return;
+  if (!dirtyButtonKeys().length && !dirtyTextKeys().length && !dirtyLayoutScreens().length) return;
   event.preventDefault();
   event.returnValue = '';
 });

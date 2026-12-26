@@ -1,5 +1,6 @@
 """Registry of every inline button the Telegram bot shows on its screens."""
 import copy
+import json
 
 STYLES = ('default', 'primary', 'success', 'danger')
 LABEL_LIMIT = 64
@@ -18,6 +19,17 @@ DEFAULTS = {
     'ballot_back': {'label': '← К номинациям', 'style': 'default'},
     'ballot_prev': {'label': '← Назад', 'style': 'default'},
     'ballot_next': {'label': 'Далее →', 'style': 'default'},
+}
+
+# Default keyboard rows for fixed buttons on each screen. Each row holds one or
+# two button keys; conditional buttons that are hidden for the current state are
+# simply skipped, so an empty slot never reaches Telegram.
+DEFAULT_LAYOUT = {
+    'home': [['home_open']],
+    'menu': [['menu_prev', 'menu_next'], ['menu_home']],
+    'description': [['desc_vote'], ['desc_change'], ['desc_suggest'],
+                    ['suggest_back'], ['desc_back']],
+    'ballot': [['ballot_prev', 'ballot_next'], ['ballot_back'], ['ballot_confirm']],
 }
 
 SCREENS = (
@@ -127,6 +139,7 @@ def catalog():
             'note': screen['note'],
             'variant': screen['variant'],
             'dynamic': copy.deepcopy(screen['dynamic']),
+            'layout': copy.deepcopy(DEFAULT_LAYOUT[screen['id']]),
             'items': items,
         })
     return screens
@@ -139,3 +152,55 @@ def load(c):
         if key in DEFAULTS and style in STYLES and isinstance(label, str) and label.strip():
             saved[key] = {'label': label, 'style': style}
     return {key: dict(saved.get(key, default)) for key, default in DEFAULTS.items()}
+
+
+def screen_keys(screen_id):
+    """Return all fixed button keys that belong to one screen."""
+    for screen in SCREENS:
+        if screen['id'] == screen_id:
+            return [key for key, *_ in screen['items']]
+    raise ValueError('Неизвестный экран. Обновите страницу.')
+
+
+def clean_layout(screen_id, rows):
+    """Validate a screen keyboard layout and return a normalised copy."""
+    if screen_id not in DEFAULT_LAYOUT:
+        raise ValueError('Неизвестный экран. Обновите страницу.')
+    if not isinstance(rows, list) or not rows:
+        raise ValueError('Проверьте раскладку кнопок.')
+    expected = screen_keys(screen_id)
+    seen = []
+    clean = []
+    for row in rows:
+        if not isinstance(row, list) or not 1 <= len(row) <= 2:
+            raise ValueError('В одном ряду может быть одна или две кнопки.')
+        clean_row = []
+        for key in row:
+            if not isinstance(key, str) or key not in expected:
+                raise ValueError('Неизвестная кнопка в раскладке. Обновите страницу.')
+            if key in seen:
+                raise ValueError('Кнопка встречается в раскладке дважды.')
+            seen.append(key)
+            clean_row.append(key)
+        clean.append(clean_row)
+    if set(seen) != set(expected):
+        raise ValueError('В раскладке должны быть все кнопки экрана.')
+    return clean
+
+
+def load_layout(c):
+    """Effective keyboard layout per screen, falling back on corrupt rows."""
+    saved = {}
+    try:
+        rows = c.execute('SELECT screen,rows FROM bot_layout').fetchall()
+    except Exception:
+        rows = []
+    for screen_id, raw in rows:
+        if screen_id not in DEFAULT_LAYOUT:
+            continue
+        try:
+            saved[screen_id] = clean_layout(screen_id, json.loads(raw))
+        except (TypeError, ValueError):
+            continue
+    return {screen_id: copy.deepcopy(saved.get(screen_id, default))
+            for screen_id, default in DEFAULT_LAYOUT.items()}

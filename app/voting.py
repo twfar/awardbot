@@ -116,19 +116,35 @@ def screen(text, rows, **options):
     return dict(text=text, reply_markup={'inline_keyboard': rows}, **options)
 
 
-def home(c):
-    cfg = ui_buttons.load(c)
-    settings = dict(c.execute("SELECT k,v FROM settings WHERE k IN ('welcome','welcome_media')"))
-    welcome = settings.get('welcome', '')
-    media = settings.get('welcome_media', '')
-    options = {'parse_mode': 'HTML'}
+def media_options(media, options=None):
+    options = dict(options or {})
     if media:
         if media.startswith('/uploads/'):
             options['photo'] = media
         else:
             options['link_preview_options'] = dict(url=media, prefer_large_media=True, show_above_text=True)
+    return options
+
+
+def layout_rows(layout, builders):
+    """Render fixed buttons in the configured rows, skipping unavailable ones."""
+    rows = []
+    for row in layout:
+        keys = [builders[key] for key in row if builders.get(key)]
+        if keys:
+            rows.append(keys)
+    return rows
+
+
+def home(c):
+    cfg = ui_buttons.load(c)
+    layout = ui_buttons.load_layout(c)['home']
+    settings = dict(c.execute("SELECT k,v FROM settings WHERE k IN ('welcome','welcome_media')"))
+    welcome = settings.get('welcome', '')
+    options = media_options(settings.get('welcome_media', ''), {'parse_mode': 'HTML'})
     item = cfg['home_open']
-    return screen(format_html(welcome), [[button(item['label'], 'menu', item['style'])]], **options)
+    rows = layout_rows(layout, {'home_open': button(item['label'], 'menu', item['style'])})
+    return screen(format_html(welcome), rows, **options)
 
 
 def page_info(total, page):
@@ -148,6 +164,7 @@ def arrows(page, pages, callback, previous, following):
 
 def menu(c, uid, message=None, *, focus=None, page=0):
     cfg = ui_buttons.load(c)
+    layout = ui_buttons.load_layout(c)['menu']
     texts = ui_texts.load(c)
     items = c.execute('''SELECT c.id,c.name,c.style,v.candidate_id
         FROM categories c LEFT JOIN votes v ON v.category_id=c.id AND v.user_id=? AND v.is_revoked=0
@@ -164,26 +181,29 @@ def menu(c, uid, message=None, *, focus=None, page=0):
         rows.append([button(name, f'c:{cid}', style)])
     if pages > 1:
         heading += ui_texts.fill(texts, 'pager', page=page + 1, pages=pages)
-        rows.append(arrows(page, pages, lambda i: f'm:{i}', cfg['menu_prev'], cfg['menu_next']))
-    rows.append([button(cfg['menu_home']['label'], 'home', cfg['menu_home']['style'])])
+    builders = {
+        'menu_prev': button(cfg['menu_prev']['label'], f'm:{page - 1}', cfg['menu_prev']['style'])
+        if page > 0 else None,
+        'menu_next': button(cfg['menu_next']['label'], f'm:{page + 1}', cfg['menu_next']['style'])
+        if page + 1 < pages else None,
+        'menu_home': button(cfg['menu_home']['label'], 'home', cfg['menu_home']['style']),
+    }
+    rows.extend(layout_rows(layout, builders))
     progress = (ui_texts.fill(texts, 'menu_progress', done=done, total=len(items))
                 if items else ui_texts.fill(texts, 'menu_empty'))
     return screen(compose(heading, progress), rows)
 
 
 def description(cat, current=None, locked=False, cfg=None, texts=None, suggest=False,
-                suggested=None, suggest_locked=False):
+                suggested=None, suggest_locked=False, layout=None):
     cfg = cfg or ui_buttons.DEFAULTS
     texts = texts or ui_texts.DEFAULTS
+    layout = layout or ui_buttons.DEFAULT_LAYOUT['description']
     options = {}
     text = format_html(cat['description']) if cat['description'] else cat['name']
     if cat['description']:
         options['parse_mode'] = 'HTML'
-    if cat['media']:
-        if cat['media'].startswith('/uploads/'):
-            options['photo'] = cat['media']
-        else:
-            options['link_preview_options'] = dict(url=cat['media'], prefer_large_media=True, show_above_text=True)
+    options = media_options(cat['media'], options)
     cid = cat['id']
     rows = []
     statuses = []
@@ -208,44 +228,51 @@ def description(cat, current=None, locked=False, cfg=None, texts=None, suggest=F
             text += '\n\n' + status
         else:
             rows.append([button('✓ ' + fallback, f'back:{cid}', 'success')])
+    builders = {
+        'desc_back': button(cfg['desc_back']['label'], f'back:{cid}', cfg['desc_back']['style']),
+    }
     if suggest:
         if not suggest_locked:
             item = cfg['desc_suggest']
-            rows.append([button(item['label'], f'sg:{cid}', item['style'])])
+            builders['desc_suggest'] = button(item['label'], f'sg:{cid}', item['style'])
     elif not locked:
         key = 'desc_change' if current else 'desc_vote'
-        rows.append([button(cfg[key]['label'], f'p:{cid}:0', cfg[key]['style'])])
-    rows.append([button(cfg['desc_back']['label'], f'back:{cid}', cfg['desc_back']['style'])])
+        builders[key] = button(cfg[key]['label'], f'p:{cid}:0', cfg[key]['style'])
+    rows.extend(layout_rows(layout, builders))
     return screen(text, rows, **options)
 
 
-def suggestion_prompt(cat, cfg=None, texts=None, error=''):
+def suggestion_prompt(cat, cfg=None, texts=None, error='', layout=None):
     cfg = cfg or ui_buttons.DEFAULTS
     texts = texts or ui_texts.DEFAULTS
+    layout = layout or ui_buttons.DEFAULT_LAYOUT['description']
     prompt = ui_texts.fill(texts, 'suggest_prompt', category=cat['name'])
     text = compose(prompt or cat['name'], error)
-    options = {}
-    if cat['media']:
-        if cat['media'].startswith('/uploads/'):
-            options['photo'] = cat['media']
-        else:
-            options['link_preview_options'] = dict(url=cat['media'], prefer_large_media=True, show_above_text=True)
-    rows = [[button(cfg['desc_back']['label'], f'back:{cat["id"]}', cfg['desc_back']['style'])]]
+    options = media_options(cat['media'])
+    item = cfg['desc_back']
+    rows = layout_rows(layout, {
+        'desc_back': button(item['label'], f'back:{cat["id"]}', item['style']),
+    })
     return screen(text, rows, **options)
 
 
-def suggestion_sent(cat, cfg=None, texts=None):
+def suggestion_sent(cat, cfg=None, texts=None, layout=None):
     cfg = cfg or ui_buttons.DEFAULTS
     texts = texts or ui_texts.DEFAULTS
+    layout = layout or ui_buttons.DEFAULT_LAYOUT['description']
     text = ui_texts.fill(texts, 'suggest_sent') or 'Предложение отправлено'
     item = cfg['suggest_back']
-    return screen(text, [[button(item['label'], 'menu', item['style'])]])
+    rows = layout_rows(layout, {
+        'suggest_back': button(item['label'], 'menu', item['style']),
+    })
+    return screen(text, rows)
 
 
 def submit_suggestion(c, uid, category_id, value):
     """Save a typed proposal and return its screen plus whether to keep waiting for input."""
     texts = ui_texts.load(c)
     cfg = ui_buttons.load(c)
+    layout = ui_buttons.load_layout(c)['description']
     cat = c.execute('SELECT * FROM categories WHERE id=?', (category_id,)).fetchone()
     if not cat:
         view = menu(c, uid)
@@ -262,7 +289,8 @@ def submit_suggestion(c, uid, category_id, value):
     name = normalize_suggestion(value)
     if not name or len(name) > SUGGESTION_LIMIT:
         key = 'notice_suggest_empty' if not name else 'notice_suggest_too_long'
-        return suggestion_prompt(cat, cfg=cfg, texts=texts, error=ui_texts.fill(texts, key)), True
+        return suggestion_prompt(cat, cfg=cfg, texts=texts,
+                                 error=ui_texts.fill(texts, key), layout=layout), True
     duplicate = False
     with c:
         c.execute('BEGIN IMMEDIATE')
@@ -277,12 +305,17 @@ def submit_suggestion(c, uid, category_id, value):
         if notice:
             view['text'] = compose(notice, view['text'])
         return view, False
-    return suggestion_sent(cat, cfg=cfg, texts=texts), False
+    return suggestion_sent(cat, cfg=cfg, texts=texts, layout=layout), False
 
 
-def ballot(c, uid, cid, page=0, selected=0, *, category_name='', current=None, cfg=None, texts=None):
+def ballot(c, uid, cid, page=0, selected=0, *, category_name='', current=None, cfg=None, texts=None,
+           layout=None, media=None):
     cfg = cfg or ui_buttons.DEFAULTS
     texts = texts or ui_texts.DEFAULTS
+    layout = layout or ui_buttons.DEFAULT_LAYOUT['ballot']
+    if media is None:
+        row = c.execute('SELECT media FROM categories WHERE id=?', (cid,)).fetchone()
+        media = row[0] if row else ''
     people = c.execute('SELECT id,name FROM candidates WHERE category_id=? ORDER BY id', (cid,)).fetchall()
     random.Random(f'{uid}_{cid}').shuffle(people)
     page, pages, visible = page_info(len(people), page)
@@ -298,18 +331,26 @@ def ballot(c, uid, cid, page=0, selected=0, *, category_name='', current=None, c
     title = compose(*parts)
     if pages > 1:
         title += ui_texts.fill(texts, 'pager', page=page + 1, pages=pages)
-        rows.append(arrows(page, pages, lambda i: f'p:{cid}:{i}:{selected}', cfg['ballot_prev'], cfg['ballot_next']))
     if current:
         hint = ui_texts.fill(texts, 'ballot_current', name=current)
         if hint:
             title += '\n\n' + hint
-    rows.append([button(cfg['ballot_back']['label'], f'back:{cid}', cfg['ballot_back']['style'])])
+    builders = {
+        'ballot_prev': button(cfg['ballot_prev']['label'], f'p:{cid}:{page - 1}:{selected}',
+                              cfg['ballot_prev']['style']) if page > 0 else None,
+        'ballot_next': button(cfg['ballot_next']['label'], f'p:{cid}:{page + 1}:{selected}',
+                              cfg['ballot_next']['style']) if page + 1 < pages else None,
+        'ballot_back': button(cfg['ballot_back']['label'], f'back:{cid}', cfg['ballot_back']['style']),
+        'ballot_confirm': None,
+    }
     if selected:
         hint = ui_texts.fill(texts, 'ballot_pick', name=names[selected])
         if hint:
             title += '\n\n' + hint
-        rows.append([button(cfg['ballot_confirm']['label'], f'ok:{cid}:{selected}', cfg['ballot_confirm']['style'])])
-    return screen(title, rows)
+        builders['ballot_confirm'] = button(cfg['ballot_confirm']['label'], f'ok:{cid}:{selected}',
+                                            cfg['ballot_confirm']['style'])
+    rows.extend(layout_rows(layout, builders))
+    return screen(title, rows, **media_options(media))
 
 
 def navigate(c, uid, data, keyboard, bot_id=''):
@@ -335,6 +376,7 @@ def navigate(c, uid, data, keyboard, bot_id=''):
     locked = bool(current) and not revote_enabled(c)
     suggesting = suggest_mode(c)
     cfg = ui_buttons.load(c)
+    layout = ui_buttons.load_layout(c)
     suggested = user_suggestion(c, uid, cid) if suggesting else None
     suggest_locked = bool(suggested) and suggest_once(c)
     if action == 'sg':
@@ -342,18 +384,21 @@ def navigate(c, uid, data, keyboard, bot_id=''):
                 b.get('callback_data') == data for row in keyboard for b in row):
             return menu(c, uid, focus=cid), ui_texts.fill(texts, 'notice_stale')
         if not suggesting:
-            return description(cat, current, locked, cfg=cfg, texts=texts), ui_texts.fill(texts, 'notice_stale')
+            return description(cat, current, locked, cfg=cfg, texts=texts,
+                               layout=layout['description']), ui_texts.fill(texts, 'notice_stale')
         if suggest_locked:
             return description(cat, current, locked, cfg=cfg, texts=texts, suggest=True,
-                               suggested=suggested, suggest_locked=True), ui_texts.fill(texts, 'notice_suggest_already')
+                               suggested=suggested, suggest_locked=True,
+                               layout=layout['description']), ui_texts.fill(texts, 'notice_suggest_already')
         with c:
             c.execute('''INSERT INTO suggestion_pending(user_id,bot_id,category_id) VALUES(?,?,?)
                          ON CONFLICT(user_id,bot_id) DO UPDATE SET category_id=excluded.category_id''',
                       (uid, bot_id, cid))
-        return suggestion_prompt(cat, cfg=cfg, texts=texts), ''
+        return suggestion_prompt(cat, cfg=cfg, texts=texts, layout=layout['description']), ''
     if suggesting and action in ('p', 'v', 'ok'):
         return description(cat, current, locked, cfg=cfg, texts=texts, suggest=True,
-                           suggested=suggested, suggest_locked=suggest_locked), ui_texts.fill(texts, 'notice_stale')
+                           suggested=suggested, suggest_locked=suggest_locked,
+                           layout=layout['description']), ui_texts.fill(texts, 'notice_stale')
     if action == 'ok':
         if len(args) != 1 or not any(
                 b.get('callback_data') == data for row in keyboard for b in row):
@@ -362,10 +407,11 @@ def navigate(c, uid, data, keyboard, bot_id=''):
         return menu(c, uid, focus=cid), notice
     if action == 'c' or locked:
         return description(cat, current, locked, cfg=cfg, texts=texts, suggest=suggesting,
-                           suggested=suggested, suggest_locked=suggest_locked), ''
+                           suggested=suggested, suggest_locked=suggest_locked,
+                           layout=layout['description']), ''
     if (action == 'p' and len(args) in (1, 2)) or (action == 'v' and len(args) == 2):
         return ballot(c, uid, cid, *args, category_name=cat['name'], current=current,
-                      cfg=cfg, texts=texts), ''
+                      cfg=cfg, texts=texts, layout=layout['ballot'], media=cat['media']), ''
     return menu(c, uid), ui_texts.fill(texts, 'notice_stale')
 
 
