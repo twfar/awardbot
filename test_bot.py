@@ -38,7 +38,7 @@ class Tests(unittest.TestCase):
                         for row in voting.ballot(c,uid,1,i)['reply_markup']['inline_keyboard']
                         for b in row if b['callback_data'].startswith('v:')]
             self.assertEqual(order('3'),order('3'))
-            self.assertNotEqual(order('3'),order('4'))
+            self.assertEqual(order('3'),order('4'))
             self.assertEqual(len(set(order('3'))),23)
             self.assertEqual(len(order('3')),23)
             c.execute("UPDATE categories SET style='success'")

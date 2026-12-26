@@ -50,17 +50,18 @@ def state(c):
     c.execute('BEGIN')
     categories = {cat['id']: dict(cat, candidates=[], total=0)
                   for cat in c.execute('SELECT * FROM categories ORDER BY pos,id')}
-    for pid, cid, name, count in c.execute('''
-            SELECT p.id,p.category_id,p.name,COUNT(v.id) FROM candidates p
+    for pid, cid, name, style, count in c.execute('''
+            SELECT p.id,p.category_id,p.name,p.style,COUNT(v.id) FROM candidates p
             LEFT JOIN votes v ON v.candidate_id=p.id AND v.category_id=p.category_id AND v.is_revoked=0
-            GROUP BY p.id ORDER BY p.id'''):
-        categories[cid]['candidates'].append(dict(id=pid, name=name, votes=count))
+            GROUP BY p.id ORDER BY p.category_id,p.pos,p.id'''):
+        categories[cid]['candidates'].append(dict(id=pid, name=name, style=style, votes=count))
         categories[cid]['total'] += count
     settings = dict(c.execute('SELECT k,v FROM settings'))
     users = c.execute('SELECT COUNT(*) FROM users').fetchone()[0]
     texts = ui_texts.load(c)
     return dict(users=users, categories=list(categories.values()), welcome=settings['welcome'],
                 welcome_media=settings.get('welcome_media', ''),
+                menu_media=settings.get('menu_media', ''),
                 revote=settings['revote'] == 'true', total=sum(x['total'] for x in categories.values()),
                 suggest=settings.get('suggest_mode') == 'true',
                 suggest_once=settings.get('suggest_once') == 'true', suggestions=suggestions(c),
@@ -88,15 +89,28 @@ def modify(c, operation, data):
                            VALUES(?,(SELECT COALESCE(MAX(pos),-1)+1 FROM categories))''', (label(data, 80),))
         return {'ok': True, 'id': row.lastrowid}
     if operation == 'candidate':
-        row = c.execute('INSERT INTO candidates(category_id,name) VALUES(?,?)',
-                        (positive_id(data), label(data, 100)))
+        cid = positive_id(data)
+        style = data.get('style', 'default')
+        if style not in ('default', 'success', 'danger', 'primary'):
+            raise InvalidInput('Выберите цвет кнопки из списка.')
+        row = c.execute('''INSERT INTO candidates(category_id,name,pos,style)
+                           VALUES(?,?,(SELECT COALESCE(MAX(pos),-1)+1 FROM candidates
+                                        WHERE category_id=?),?)''',
+                        (cid, label(data, 100), cid, style))
         return {'ok': True, 'id': row.lastrowid}
     if operation == 'delete_category':
         row = c.execute('DELETE FROM categories WHERE id=?', (positive_id(data),))
     elif operation == 'delete_candidate':
         row = c.execute('DELETE FROM candidates WHERE id=?', (positive_id(data),))
     elif operation == 'edit_candidate':
-        row = c.execute('UPDATE candidates SET name=? WHERE id=?', (label(data, 100), positive_id(data)))
+        name = label(data, 100) if 'name' in data else None
+        style = data.get('style')
+        if style is not None and style not in ('default', 'success', 'danger', 'primary'):
+            raise InvalidInput('Выберите цвет кнопки из списка.')
+        if name is None and style is None:
+            raise InvalidInput('Нет изменений для сохранения.')
+        row = c.execute('''UPDATE candidates SET name=COALESCE(?,name),style=COALESCE(?,style)
+                           WHERE id=?''', (name, style, positive_id(data)))
     elif operation == 'edit_category':
         name = label(data, 80) if 'name' in data else None
         desc = text(data, 'description', optional=True).strip()
@@ -112,6 +126,10 @@ def modify(c, operation, data):
         if 'media' in data:
             media = validate_media(text(data, 'media', 2048, optional=True).strip())
             c.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('welcome_media',?)", (media,))
+    elif operation == 'menu_media':
+        media = validate_media(text(data, 'media', 2048, optional=True).strip())
+        c.execute("INSERT OR REPLACE INTO settings(k,v) VALUES('menu_media',?)", (media,))
+        return {'ok': True, 'media': media}
     elif operation == 'revote':
         if type(data.get('value')) is not bool:
             raise InvalidInput('Выберите режим переголосования.')
@@ -230,6 +248,21 @@ def modify(c, operation, data):
         ids.remove(a)
         ids.insert(dest, a)
         c.executemany('UPDATE categories SET pos=? WHERE id=?', enumerate(ids))
+        return {'ok': True}
+    elif operation == 'reorder_candidates':
+        a, b = positive_id(data, 'a'), positive_id(data, 'b')
+        row_a = c.execute('SELECT category_id FROM candidates WHERE id=?', (a,)).fetchone()
+        row_b = c.execute('SELECT category_id FROM candidates WHERE id=?', (b,)).fetchone()
+        if not row_a or not row_b or row_a[0] != row_b[0]:
+            raise InvalidInput('Список номинантов изменился. Обновите данные.')
+        if a != b:
+            cid = row_a[0]
+            ids = [r[0] for r in c.execute(
+                'SELECT id FROM candidates WHERE category_id=? ORDER BY pos,id', (cid,))]
+            dest = ids.index(b)
+            ids.remove(a)
+            ids.insert(dest, a)
+            c.executemany('UPDATE candidates SET pos=? WHERE id=?', enumerate(ids))
         return {'ok': True}
     else:
         raise KeyError(operation)

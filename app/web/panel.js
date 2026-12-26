@@ -47,7 +47,7 @@ document.querySelectorAll('.stats').forEach(box=>{
   });
 });
 
-let state, selected, timer, editingPerson, sending=false, refreshVersion=0;
+let state, selected, timer, editingCandidate, sending=false, refreshVersion=0;
 const drafts = new Map();
 function notify(text) {
   clearTimeout(timer);
@@ -153,10 +153,14 @@ function renderEditor() {
   $('desc').value = draft.description;
   $('media').value = draft.media;
   syncMediaPreview('media');
-  $('person').value = draft.person || '';
-  $('candidates').innerHTML = cat.candidates.map(p=>`<div class="row"><span>${escapeText(p.name)}</span>
-    <div class="order"><button data-rename="${p.id}" title="Переименовать" aria-label="Переименовать номинанта">${icon('edit')}</button>
-    <button class="danger" title="Удалить" data-remove="${p.id}" aria-label="Удалить номинанта">${icon('trash')}</button></div></div>`).join('') || '<p>Добавьте первого номинанта.</p>';
+  $('candidates').innerHTML = cat.candidates.map(p=>`<div class="cand-card" draggable="true" data-cand-id="${p.id}">
+    <span class="cand-grip" aria-hidden="true">${icon('grip')}</span>
+    <span class="cand-sample st-${p.style || 'default'}">${escapeText(p.name)}</span>
+    <span class="cand-actions">
+      <button type="button" data-rename="${p.id}" title="Редактировать" aria-label="Редактировать номинанта">${icon('edit')}</button>
+      <button type="button" class="danger" title="Удалить" data-remove="${p.id}" aria-label="Удалить номинанта">${icon('trash')}</button>
+    </span>
+  </div>`).join('') + `<button type="button" class="cand-add" data-add-candidate>${icon('plus')}<span>Добавить номинанта</span></button>`;
   showDraft(cat,draft);
 }
 function showDraft(cat,draft){
@@ -165,7 +169,7 @@ function showDraft(cat,draft){
   $('style').dataset.color=draft.style;
 }
 function remember() {
-  const draft={name:$('categoryName').value,style:$('style').value,description:$('desc').value,media:$('media').value,person:$('person').value};
+  const draft={name:$('categoryName').value,style:$('style').value,description:$('desc').value,media:$('media').value};
   drafts.set(selected,draft);
   showDraft(state.categories.find(c=>c.id===selected),draft);
 }
@@ -188,7 +192,9 @@ async function refresh() {
   if(version!==refreshVersion) return;
   if (!state || $('welcome').value===state.welcome) $('welcome').value = next.welcome;
   if (!state || $('welcomeMedia').value===(state.welcome_media||'')) $('welcomeMedia').value = next.welcome_media || '';
+  if (!state || $('menuMedia').value===(state.menu_media||'')) $('menuMedia').value = next.menu_media || '';
   syncMediaPreview('welcomeMedia');
+  syncMediaPreview('menuMedia');
   state = next;
   $('welcome').oninput();
   $('count').textContent = number(state.categories.length);
@@ -222,14 +228,13 @@ $('refresh').onclick = action($('refresh'),async()=>{
   if (typeof refreshHomeLoad==='function') await refreshHomeLoad();
   notify('Данные обновлены');
 });
-function editName(person=null){
-  editingPerson=person;
-  $('dialogTitle').textContent=person?'Переименовать номинанта':'Новая номинация';
-  $('nameLabel').textContent=person?'Имя номинанта':'Название кнопки в меню';
-  $('name').maxLength=person?100:80;
-  $('name').placeholder=person?'Имя номинанта':'Например, Событие года';
-  $('name').value=person?.name || '';
-  $('saveName').textContent=person?'Сохранить':'Создать';
+function editName(){
+  $('dialogTitle').textContent='Новая номинация';
+  $('nameLabel').textContent='Название кнопки в меню';
+  $('name').maxLength=80;
+  $('name').placeholder='Например, Событие года';
+  $('name').value='';
+  $('saveName').textContent='Создать';
   $('dialog').showModal();
   $('name').select();
 }
@@ -241,13 +246,13 @@ function required(id) {
   return $(id).value.trim();
 }
 submit('create',async()=>{
-  const name=required('name'), person=editingPerson;
-  const result=person ? await api('edit_candidate',{id:person.id,name}) : await api('category',{name});
+  const name=required('name');
+  const result=await api('category',{name});
   $('dialog').close(); $('create').reset();
-  if(!person) selected=result.id;
+  selected=result.id;
   await refresh();
-  if(!person) location.hash='cats';
-  notify(person?'Имя сохранено':'Номинация создана');
+  location.hash='cats';
+  notify('Номинация создана');
 });
 submit('greeting',async()=>{
   required('welcome');
@@ -258,6 +263,14 @@ submit('greeting',async()=>{
   state.welcome_media=media;
   syncMediaPreview('welcomeMedia');
   notify('Приветствие сохранено');
+});
+submit('menuMediaForm',async()=>{
+  const media = $('menuMedia').value.trim();
+  const result = await api('menu_media',{media});
+  state.menu_media = result.media;
+  syncMediaPreview('menuMedia');
+  $('menuMediaState').textContent = '';
+  notify('Фотография меню сохранена');
 });
 function syncMediaPreview(inputId) {
   const input = $(inputId);
@@ -278,7 +291,7 @@ function syncMediaPreview(inputId) {
     if (clearBtn) clearBtn.hidden = true;
   }
 }
-for (const id of ['media', 'welcomeMedia']) {
+for (const id of ['media', 'welcomeMedia', 'menuMedia']) {
   $(id).addEventListener('input', () => syncMediaPreview(id));
 }
 document.addEventListener('click', e => {
@@ -295,7 +308,7 @@ document.addEventListener('click', e => {
     if (id === 'media') remember();
   }
 });
-for (const id of ['media', 'welcomeMedia']) {
+for (const id of ['media', 'welcomeMedia', 'menuMedia']) {
   $(id + 'File').addEventListener('change', async e => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -363,31 +376,90 @@ submit('edit',async()=>{
   const id=selected, draft=drafts.get(id);
   await api('edit_category',{id,name:required('categoryName'),style:$('style').value,description:$('desc').value,media:$('media').value.trim()});
   if(draft && drafts.get(id)===draft){
-    if(draft.person) Object.assign(draft,{name:draft.name.trim(),description:draft.description.trim(),media:draft.media.trim()});
-    else drafts.delete(id);
+    Object.assign(draft,{name:draft.name.trim(),description:draft.description.trim(),media:draft.media.trim()});
   }
   await refresh(); notify('Номинация сохранена');
 });
-submit('addPerson',async()=>{
-  const id=selected, value=$('person').value;
-  await api('candidate',{id,name:required('person')});
-  if (drafts.get(id)?.person===value) drafts.get(id).person='';
-  await refresh(); if(id===selected) $('person').focus();
+function openCandidate(person=null){
+  editingCandidate=person;
+  $('candTitle').textContent=person?'Редактировать номинанта':'Новый номинант';
+  $('candName').value=person?.name || '';
+  $('candStyle').value=person?.style || 'default';
+  $('candStyle').dataset.color=$('candStyle').value;
+  $('candDialog').showModal();
+  $('candName').select();
+}
+$('cancelCand').onclick=()=>$('candDialog').close();
+$('candStyle').onchange=()=>{$('candStyle').dataset.color=$('candStyle').value;};
+submit('candForm',async()=>{
+  const name=required('candName'), style=$('candStyle').value;
+  if(editingCandidate) await api('edit_candidate',{id:editingCandidate.id,name,style});
+  else await api('candidate',{id:selected,name,style});
+  $('candDialog').close(); $('candForm').reset();
+  $('candStyle').dataset.color=$('candStyle').value;
+  await refresh();
+  notify(editingCandidate?'Номинант сохранён':'Номинант добавлен');
 });
 $('remove').onclick = action($('remove'),async()=>{
   if (!confirm('Удалить «'+$('catTitle').textContent+'» вместе с номинантами и всеми голосами?')) return;
   const id=selected;
   await api('delete_category',{id}); drafts.delete(id); await refresh();
 });
+let candDrag = null;
+function clearCandOver() {
+  $('candidates').querySelectorAll('.cand-card.over').forEach(node=>node.classList.remove('over'));
+}
 $('candidates').onclick = e=>{
+  if (e.target.closest('[data-add-candidate]')) return openCandidate();
   const btn=e.target.closest('button');
   if(!btn) return;
   const id=Number(btn.dataset.rename||btn.dataset.remove);
   const person=state.categories.find(c=>c.id===selected).candidates.find(p=>p.id===id);
-  if(btn.dataset.rename) return editName(person);
+  if(btn.dataset.rename) return openCandidate(person);
   if (confirm('Удалить «'+person.name+'» и все голоса за этого номинанта?')) action(btn,async()=>{
     await api('delete_candidate',{id:+btn.dataset.remove});await refresh();
   })(e);
+};
+$('candidates').ondragstart = e => {
+  const card = e.target.closest('.cand-card');
+  if (!card || e.target.closest('button')) { if (e.target.closest('button')) e.preventDefault(); return; }
+  candDrag = Number(card.dataset.candId);
+  card.classList.add('is-dragging');
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', String(candDrag));
+  }
+};
+$('candidates').ondragover = e => {
+  if (!candDrag) return;
+  const card = e.target.closest('.cand-card');
+  if (!card || Number(card.dataset.candId) === candDrag) return;
+  e.preventDefault();
+  clearCandOver();
+  card.classList.add('over');
+};
+$('candidates').ondragleave = e => {
+  if (!e.relatedTarget || !$('candidates').contains(e.relatedTarget)) clearCandOver();
+};
+$('candidates').ondrop = e => {
+  if (!candDrag) return;
+  const card = e.target.closest('.cand-card');
+  if (!card || Number(card.dataset.candId) === candDrag) return;
+  e.preventDefault();
+  const source = candDrag, target = Number(card.dataset.candId);
+  candDrag = null;
+  clearCandOver();
+  $('candidates').querySelectorAll('.cand-card.is-dragging').forEach(n=>n.classList.remove('is-dragging'));
+  api('reorder_candidates',{a:source,b:target}).then(async()=>{
+    await refresh();
+    $('candidates').querySelector(`[data-cand-id="${source}"] [data-rename]`)?.focus();
+    notify('Порядок номинантов сохранён');
+  }).catch(err=>notify(err.message));
+};
+$('candidates').ondragend = () => {
+  candDrag = null;
+  clearCandOver();
+  $('candidates').querySelectorAll('.cand-card.is-dragging').forEach(n=>n.classList.remove('is-dragging'));
 };
 async function move(a,b) {
   if (!a || !b || a===b) return;

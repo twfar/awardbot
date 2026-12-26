@@ -22,7 +22,7 @@ DEFAULTS = {
 }
 
 # Default keyboard rows for fixed buttons on each screen. Each row holds one or
-# two button keys; conditional buttons that are hidden for the current state are
+# more button keys; conditional buttons that are hidden for the current state are
 # simply skipped, so an empty slot never reaches Telegram.
 DEFAULT_LAYOUT = {
     'home': [['home_open']],
@@ -172,8 +172,8 @@ def clean_layout(screen_id, rows):
     seen = []
     clean = []
     for row in rows:
-        if not isinstance(row, list) or not 1 <= len(row) <= 2:
-            raise ValueError('В одном ряду может быть одна или две кнопки.')
+        if not isinstance(row, list) or not row:
+            raise ValueError('В каждом ряду должна быть хотя бы одна кнопка.')
         clean_row = []
         for key in row:
             if not isinstance(key, str) or key not in expected:

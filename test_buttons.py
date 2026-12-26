@@ -392,6 +392,75 @@ class ButtonTests(unittest.TestCase):
             self.assertEqual(view['link_preview_options']['url'],
                              'https://example.org/photo.jpg')
 
+    def test_menu_media_in_state_and_menu(self):
+        self.assertEqual(self.state()['menu_media'], '')
+        result = self.post('menu_media', {'media': '/uploads/menu.jpg'})
+        self.assertEqual(result, {'ok': True, 'media': '/uploads/menu.jpg'})
+        self.assertEqual(self.state()['menu_media'], '/uploads/menu.jpg')
+        with closing(run.db()) as c:
+            menu = voting.menu(c, 'guest')
+            self.assertEqual(menu['photo'], '/uploads/menu.jpg')
+            self.assertNotIn('link_preview_options', menu)
+
+        self.post('menu_media', {'media': 'https://example.org/menu.jpg'})
+        with closing(run.db()) as c:
+            menu = voting.menu(c, 'guest')
+            self.assertNotIn('photo', menu)
+            self.assertEqual(menu['link_preview_options']['url'],
+                             'https://example.org/menu.jpg')
+
+        self.assertEqual(self.post('menu_media', {'media': ''}), {'ok': True, 'media': ''})
+        self.post('menu_media', {'media': 'ftp://example.org/menu.jpg'}, 400)
+        self.assertEqual(self.state()['menu_media'], '')
+        with closing(run.db()) as c:
+            menu = voting.menu(c, 'guest')
+            self.assertNotIn('photo', menu)
+            self.assertNotIn('link_preview_options', menu)
+
+    def test_candidate_style_and_reordering(self):
+        created = self.post('candidate', {'id': self.cid, 'name': 'Новый номинант', 'style': 'primary'})
+        new_id = created['id']
+        candidates = self.state()['categories'][0]['candidates']
+        self.assertEqual(candidates[-1],
+                         {'id': new_id, 'name': 'Новый номинант', 'style': 'primary', 'votes': 0})
+
+        self.post('edit_candidate', {'id': new_id, 'name': 'Обновлённый', 'style': 'danger'})
+        candidates = self.state()['categories'][0]['candidates']
+        self.assertEqual(candidates[-1]['name'], 'Обновлённый')
+        self.assertEqual(candidates[-1]['style'], 'danger')
+        self.post('edit_candidate', {'id': new_id, 'style': 'gold'}, 400)
+        self.post('candidate', {'id': self.cid, 'name': 'Без цвета', 'style': 'gold'}, 400)
+        self.assertEqual(len(self.state()['categories'][0]['candidates']), len(candidates))
+
+        first_id = candidates[0]['id']
+        self.post('reorder_candidates', {'a': new_id, 'b': first_id})
+        reordered = self.state()['categories'][0]['candidates']
+        self.assertEqual(reordered[0]['id'], new_id)
+        self.assertEqual(reordered[1]['id'], first_id)
+        with closing(run.db()) as c:
+            ballot = voting.ballot(c, 'guest', self.cid)
+            choice = [item for row in ballot['reply_markup']['inline_keyboard']
+                      for item in row if item['callback_data'].startswith('v:')]
+            self.assertEqual(choice[0]['text'], 'Обновлённый')
+            self.assertEqual(choice[0]['style'], 'danger')
+
+        other = self.post('category', {'name': 'Другая номинация'})
+        foreign = self.post('candidate', {'id': other['id'], 'name': 'Чужой'})
+        self.post('reorder_candidates', {'a': new_id, 'b': foreign['id']}, 400)
+
+    def test_layout_allows_unlimited_buttons_per_row(self):
+        row = ['desc_vote', 'desc_change', 'desc_suggest', 'suggest_back', 'desc_back']
+        self.assertEqual(ui_buttons.clean_layout('description', [row]), [row])
+        layout = {'menu': [['menu_prev', 'menu_next', 'menu_home']]}
+        saved = self.post('buttons', {'layout': layout})
+        self.assertEqual(saved['layout']['menu'], layout['menu'])
+        self.assertEqual(self.state()['button_layout']['menu'], layout['menu'])
+        with closing(run.db()) as c:
+            page0 = voting.menu(c, 'guest', page=0)['reply_markup']['inline_keyboard']
+            self.assertEqual([b['callback_data'] for b in page0[-1]], ['m:1', 'home'])
+            page1 = voting.menu(c, 'guest', page=1)['reply_markup']['inline_keyboard']
+            self.assertEqual([b['callback_data'] for b in page1[-1]], ['m:0', 'home'])
+
     def test_label_limit_and_reset(self):
         label64 = 'Я' * 64
         self.assertEqual(self.post('buttons', {'buttons': {

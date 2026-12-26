@@ -15,7 +15,9 @@ CATEGORIES = """CREATE TABLE categories (
 CANDIDATES = """CREATE TABLE candidates (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
-    name TEXT NOT NULL
+    name TEXT NOT NULL,
+    pos INTEGER NOT NULL DEFAULT 0,
+    style TEXT NOT NULL DEFAULT 'default' CHECK(style IN ('default','primary','success','danger'))
 )"""
 VOTES = """CREATE TABLE votes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -65,11 +67,12 @@ def initialize(c):
             c.execute('CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT)')
             c.executemany('INSERT OR IGNORE INTO settings(k,v) VALUES(?,?)', [
                 ('welcome', 'Добро пожаловать на премию!'), ('welcome_media', ''),
+                ('menu_media', ''),
                 ('revote', 'false'), ('suggest_mode', 'false'), ('suggest_once', 'true')])
             c.execute('CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY)')
             upgrade(c, 'categories', CATEGORIES, {
                 'pos': '0', 'description': "''", 'media': "''", 'style': "'default'"})
-            upgrade(c, 'candidates', CANDIDATES, {})
+            upgrade(c, 'candidates', CANDIDATES, {'pos': 'id', 'style': "'default'"})
             # Votes predating timestamp support must stay undated.
             upgrade(c, 'votes', VOTES, {'id':'NULL', 'created_at':'NULL', 'is_revoked':'0'})
             c.execute('CREATE INDEX IF NOT EXISTS candidate_list ON candidates(category_id,id)')

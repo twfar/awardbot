@@ -1,7 +1,6 @@
 """Voting transactions, Telegram views and hourly reports."""
 import hashlib
 import html
-import random
 import re
 from datetime import datetime, timezone
 
@@ -191,7 +190,9 @@ def menu(c, uid, message=None, *, focus=None, page=0):
     rows.extend(layout_rows(layout, builders))
     progress = (ui_texts.fill(texts, 'menu_progress', done=done, total=len(items))
                 if items else ui_texts.fill(texts, 'menu_empty'))
-    return screen(compose(heading, progress), rows)
+    media = c.execute("SELECT v FROM settings WHERE k='menu_media'").fetchone()
+    return screen(compose(heading, progress), rows,
+                  **media_options(media[0] if media else ''))
 
 
 def description(cat, current=None, locked=False, cfg=None, texts=None, suggest=False,
@@ -316,16 +317,17 @@ def ballot(c, uid, cid, page=0, selected=0, *, category_name='', current=None, c
     if media is None:
         row = c.execute('SELECT media FROM categories WHERE id=?', (cid,)).fetchone()
         media = row[0] if row else ''
-    people = c.execute('SELECT id,name FROM candidates WHERE category_id=? ORDER BY id', (cid,)).fetchall()
-    random.Random(f'{uid}_{cid}').shuffle(people)
+    people = c.execute('''SELECT id,name,style FROM candidates
+                          WHERE category_id=? ORDER BY pos,id''', (cid,)).fetchall()
     page, pages, visible = page_info(len(people), page)
-    names = dict(people)
+    names = {pid: name for pid, name, *_ in people}
     if selected not in names:
         selected = 0
     rows = []
-    for pid, name in people[visible]:
+    for pid, name, style in people[visible]:
         data = f'v:{cid}:{page}:{pid}'
-        rows.append([button('✓ ' + name, data, 'success') if pid == selected else button(name, data)])
+        rows.append([button('✓ ' + name, data, 'success') if pid == selected
+                     else button(name, data, style)])
     parts = [category_name] if category_name else []
     parts.append(ui_texts.fill(texts, 'ballot_title' if people else 'ballot_empty'))
     title = compose(*parts)

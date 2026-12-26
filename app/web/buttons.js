@@ -556,7 +556,8 @@ function previewMenu() {
   const done = cats.reduce((count, cat) => count + (pv.votes.has(cat.id) ? 1 : 0), 0);
   const heading = txt('menu_title') + (pages > 1 ? tgFill(txt('pager'), {page: page + 1, pages}) : '');
   const progress = cats.length ? tgFill(txt('menu_progress'), {done, total: cats.length}) : txt('menu_empty');
-  return tgMessage(escapeText([heading, progress].filter(Boolean).join('\n\n') || '\u200b'), rows);
+  return tgMessage(escapeText([heading, progress].filter(Boolean).join('\n\n') || '\u200b'), rows,
+    {photo: state.menu_media || ''});
 }
 
 function previewDescription() {
@@ -631,7 +632,7 @@ function previewBallot() {
   const rows = people.slice(page * PREVIEW_PAGE, (page + 1) * PREVIEW_PAGE).map(person => [
     person.id === selected
       ? tgButton(null, `pick:${person.id}`, '✓ ' + person.name, 'success')
-      : tgButton(null, `pick:${person.id}`, person.name, 'default')
+      : tgButton(null, `pick:${person.id}`, person.name, person.style || 'default')
   ]);
   const vote = pv.votes.get(cat.id);
   const current = vote?.kind === 'vote' ? vote.name : null;
@@ -813,25 +814,16 @@ function layoutCardHtml(key, screenId) {
 function layoutEditorHtml(screen) {
   if (!screen.buttonItems.length) return '';
   const rows = effectiveLayout(screen.id);
-  const rowsHtml = rows.map((row, rowIndex) => {
-    const cells = [row[0] || null, row[1] || null].map((key, cellIndex) => key
-      ? layoutCardHtml(key, screen.id)
-      : `<div class="be-layout-slot" data-layout-slot="${rowIndex}:${cellIndex}" data-layout-anchor="${escapeAttr(row[0] || '')}" data-layout-screen="${escapeAttr(screen.id)}" title="Перетащите сюда кнопку, чтобы поставить её в этот ряд">+</div>`).join('');
-    const split = row.length === 2
-      ? `<button type="button" class="be-layout-split" data-layout-split="${escapeAttr(row[1])}" title="Вынести кнопку в отдельную строку">Разъединить</button>`
-      : '';
-    return `<div class="be-layout-row-wrap">
-      <div class="be-layout-row">${cells}</div>
-      ${split}
-    </div>`;
-  }).join('');
+  const rowsHtml = rows.map(row => `<div class="be-layout-row" data-layout-screen="${escapeAttr(screen.id)}">
+      ${row.map(key => layoutCardHtml(key, screen.id)).join('')}
+    </div>`).join('');
   return `<div class="be-layout" data-layout-editor="${escapeAttr(screen.id)}">
     <div class="be-layout-head">
       <b>Раскладка кнопок</b>
-      <small>Перетащите кнопку на другую, чтобы поменять их местами, на «+» — чтобы поставить рядом в одном ряду (до двух кнопок), на нижнюю область — чтобы вынести в отдельный ряд.</small>
+      <small>Перетащите кнопку на другую — она встанет слева или справа от неё, а остальные сдвинутся. В одном ряду может быть сколько угодно кнопок. Чтобы вынести кнопку в отдельный ряд, перетащите её в пустое место внизу.</small>
     </div>
     <div class="be-layout-grid">${rowsHtml}</div>
-    <div class="be-layout-new" data-layout-slot="new" data-layout-screen="${escapeAttr(screen.id)}">Перетащите сюда кнопку, чтобы вынести её в отдельную строку</div>
+    <div class="be-layout-new" data-layout-screen="${escapeAttr(screen.id)}" hidden>Отпустите здесь, чтобы создать новый ряд</div>
   </div>`;
 }
 
@@ -842,15 +834,6 @@ function layoutPosition(rows, key) {
   }
   return null;
 }
-function layoutSwapKeys(screenId, a, b) {
-  if (a === b) return;
-  const rows = cloneLayout(effectiveLayout(screenId));
-  const pa = layoutPosition(rows, a), pb = layoutPosition(rows, b);
-  if (!pa || !pb) return;
-  rows[pa[0]][pa[1]] = b;
-  rows[pb[0]][pb[1]] = a;
-  setLayoutDraft(screenId, rows);
-}
 function removeLayoutKey(rows, key) {
   const pos = layoutPosition(rows, key);
   if (!pos) return false;
@@ -858,28 +841,22 @@ function removeLayoutKey(rows, key) {
   if (!rows[pos[0]].length) rows.splice(pos[0], 1);
   return true;
 }
-function layoutJoinKey(screenId, key, anchorKey) {
-  if (!anchorKey || key === anchorKey) return;
+function layoutMoveKey(screenId, key, targetKey, placement) {
+  if (key === targetKey) return;
   const rows = cloneLayout(effectiveLayout(screenId));
-  if (!removeLayoutKey(rows, key)) return;
-  const anchor = layoutPosition(rows, anchorKey);
-  if (!anchor) return;
-  if (rows[anchor[0]].length < 2) rows[anchor[0]].push(key);
-  else rows.splice(anchor[0] + 1, 0, [key]);
-  setLayoutDraft(screenId, rows);
-}
-function layoutNewRow(screenId, key) {
-  const rows = cloneLayout(effectiveLayout(screenId));
-  if (!removeLayoutKey(rows, key)) return;
-  rows.push([key]);
-  setLayoutDraft(screenId, rows);
-}
-function layoutSplitKey(screenId, key) {
-  const rows = cloneLayout(effectiveLayout(screenId));
-  const pos = layoutPosition(rows, key);
-  if (!pos || rows[pos[0]].length < 2) return;
-  rows[pos[0]].splice(pos[1], 1);
-  rows.splice(pos[0] + 1, 0, [key]);
+  if (!layoutPosition(rows, key)) return;
+  if (!targetKey) {
+    removeLayoutKey(rows, key);
+    rows.push([key]);
+    setLayoutDraft(screenId, rows);
+    return;
+  }
+  if (!layoutPosition(rows, targetKey)) return;
+  removeLayoutKey(rows, key);
+  const target = layoutPosition(rows, targetKey);
+  if (!target) return;
+  const index = target[1] + (placement === 'after' ? 1 : 0);
+  rows[target[0]].splice(index, 0, key);
   setLayoutDraft(screenId, rows);
 }
 
@@ -1123,12 +1100,6 @@ $('screenTabs').addEventListener('click', event => {
 });
 
 $('buttonList').addEventListener('click', event => {
-  const split = event.target.closest('[data-layout-split]');
-  if (split) {
-    layoutSplitKey(buttonScreen, split.dataset.layoutSplit);
-    renderButtonEditor();
-    return;
-  }
   const layoutCard = event.target.closest('.be-layout-card');
   if (layoutCard) {
     const key = layoutCard.dataset.layoutKey;
@@ -1183,13 +1154,23 @@ $('buttonList').addEventListener('click', event => {
 });
 
 function clearLayoutOver() {
-  $('buttonList').querySelectorAll('.is-over').forEach(node => node.classList.remove('is-over'));
+  $('buttonList').querySelectorAll('.is-over,.is-drop-before,.is-drop-after')
+    .forEach(node => node.classList.remove('is-over', 'is-drop-before', 'is-drop-after'));
+}
+function showLayoutNewRow(visible) {
+  $('buttonList').querySelectorAll('.be-layout-new').forEach(node => { node.hidden = !visible; });
+}
+function layoutDropPlacement(card, event) {
+  const rect = card.getBoundingClientRect();
+  return event.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
 }
 $('buttonList').addEventListener('dragstart', event => {
   const card = event.target.closest('.be-layout-card');
   if (!card || buttonBusy) return;
   layoutDrag = {key: card.dataset.layoutKey, screen: card.dataset.layoutScreen || buttonScreen};
   card.classList.add('is-dragging');
+  clearLayoutOver();
+  showLayoutNewRow(true);
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData('text/plain', layoutDrag.key);
@@ -1197,13 +1178,29 @@ $('buttonList').addEventListener('dragstart', event => {
 });
 $('buttonList').addEventListener('dragover', event => {
   if (!layoutDrag) return;
-  const target = event.target.closest('.be-layout-card, [data-layout-slot]');
+  const target = event.target.closest('.be-layout-card, .be-layout-row, .be-layout-new');
   if (!target) return;
   if (target.dataset.layoutScreen && target.dataset.layoutScreen !== layoutDrag.screen) return;
+  if (target.classList.contains('be-layout-card')) {
+    if (target.dataset.layoutKey === layoutDrag.key) {
+      clearLayoutOver();
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    const placement = layoutDropPlacement(target, event);
+    clearLayoutOver();
+    target.classList.add(placement === 'before' ? 'is-drop-before' : 'is-drop-after');
+    return;
+  }
+  if (target.classList.contains('be-layout-row')) {
+    const cards = [...target.querySelectorAll('.be-layout-card')]
+      .filter(card => card.dataset.layoutKey !== layoutDrag.key);
+    if (!cards.length) return;
+  }
   event.preventDefault();
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
   clearLayoutOver();
-  if (target.classList.contains('be-layout-card') && target.dataset.layoutKey === layoutDrag.key) return;
   target.classList.add('is-over');
 });
 $('buttonList').addEventListener('dragleave', event => {
@@ -1211,19 +1208,37 @@ $('buttonList').addEventListener('dragleave', event => {
 });
 $('buttonList').addEventListener('drop', event => {
   if (!layoutDrag) return;
-  const target = event.target.closest('.be-layout-card, [data-layout-slot]');
+  const target = event.target.closest('.be-layout-card, .be-layout-row, .be-layout-new');
   if (!target) return;
   if (target.dataset.layoutScreen && target.dataset.layoutScreen !== layoutDrag.screen) return;
-  event.preventDefault();
   const {key, screen} = layoutDrag;
-  if (target.dataset.layoutKey) {
-    if (target.dataset.layoutKey !== key) layoutSwapKeys(screen, key, target.dataset.layoutKey);
-  } else if (target.dataset.layoutSlot === 'new') {
-    layoutNewRow(screen, key);
-  } else if (target.dataset.layoutAnchor) {
-    layoutJoinKey(screen, key, target.dataset.layoutAnchor);
+  if (target.classList.contains('be-layout-card')) {
+    const targetKey = target.dataset.layoutKey;
+    if (targetKey === key) {
+      clearLayoutOver();
+      layoutDrag = null;
+      showLayoutNewRow(false);
+      return;
+    }
+    event.preventDefault();
+    layoutMoveKey(screen, key, targetKey, layoutDropPlacement(target, event));
+  } else if (target.classList.contains('be-layout-new')) {
+    event.preventDefault();
+    layoutMoveKey(screen, key, null, null);
+  } else if (target.classList.contains('be-layout-row')) {
+    const cards = [...target.querySelectorAll('.be-layout-card')]
+      .filter(card => card.dataset.layoutKey !== key);
+    if (!cards.length) {
+      clearLayoutOver();
+      layoutDrag = null;
+      showLayoutNewRow(false);
+      return;
+    }
+    event.preventDefault();
+    layoutMoveKey(screen, key, cards[cards.length - 1].dataset.layoutKey, 'after');
   }
   clearLayoutOver();
+  showLayoutNewRow(false);
   layoutDrag = null;
   buttonSelected = key;
   applyPreviewForButton(key);
@@ -1231,6 +1246,7 @@ $('buttonList').addEventListener('drop', event => {
 });
 $('buttonList').addEventListener('dragend', () => {
   clearLayoutOver();
+  showLayoutNewRow(false);
   $('buttonList').querySelectorAll('.is-dragging').forEach(node => node.classList.remove('is-dragging'));
   layoutDrag = null;
 });
