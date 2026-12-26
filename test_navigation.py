@@ -185,9 +185,14 @@ class Chat(unittest.TestCase):
         send('И' * 101)
         self.assertIn('не больше 100', self.source['text'])
         self.assertEqual(self.controls(), ['back:1'])
+        old_message = deepcopy(self.source)
+        edits_before = self.edits
         send('  Иван   Петров ')
         self.assertEqual(self.source['text'], 'Предложение отправлено')
         self.assertEqual(self.controls(), ['menu'])
+        self.assertEqual(self.sent, 2)
+        self.assertEqual(self.edits, edits_before)
+        self.assertNotIn('Предложение отправлено', old_message['text'])
         # The pending input is consumed: the next ordinary message is ignored.
         before = self.source['text']
         send('Ещё одно имя')
@@ -218,7 +223,7 @@ class Chat(unittest.TestCase):
                 {'id': 1, 'name': 'Category',
                  'names': ['Иван Петров', 'иван петров', 'Пётр', 'Пётр', 'Анна']},
                 {'id': 2, 'name': 'Категория 2', 'names': ['Анна']}])
-        self.assertEqual(self.sent, 1)
+        self.assertEqual(self.sent, 2)
 
     def test_proposal_prompt_keeps_nomination_media(self):
         with closing(run.db()) as c, c:

@@ -280,15 +280,15 @@ def handle_update(c, update, api, bot_id):
         pending = c.execute('SELECT category_id FROM suggestion_pending WHERE user_id=? AND bot_id=?',
                             (uid, bot_id)).fetchone()
         if pending and not raw.startswith('/'):
-            row = c.execute('SELECT media FROM categories WHERE id=?', (pending[0],)).fetchone()
-            has_photo = bool(row and row[0] and row[0].startswith('/uploads/'))
             view, keep = voting.submit_suggestion(c, uid, pending[0], raw)
-            if not keep:
+            if keep:
+                row = c.execute('SELECT media FROM categories WHERE id=?', (pending[0],)).fetchone()
+                has_photo = bool(row and row[0] and row[0].startswith('/uploads/'))
+                message_id = (edit(api, uid, previous['message_id'], view, has_photo=has_photo)
+                              if previous else send_view(api, uid, view))
+            else:
                 with c:
                     c.execute('DELETE FROM suggestion_pending WHERE user_id=? AND bot_id=?', (uid, bot_id))
-            if previous:
-                message_id = edit(api, uid, previous['message_id'], view, has_photo=has_photo)
-            else:
                 message_id = send_view(api, uid, view)
             remember(c, uid, bot_id, message_id, view)
         return
