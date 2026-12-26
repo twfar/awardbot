@@ -605,14 +605,14 @@ function previewDescription() {
   }
   const back = effectiveButton('desc_back');
   const suggest = effectiveButton('desc_suggest');
-  const vote = effectiveButton(current ? 'desc_change' : 'desc_vote');
+  const voteButton = effectiveButton(current ? 'desc_change' : 'desc_vote');
   rows.push(...previewFixedRows('description', {
     desc_suggest: () => pv.suggestMode && !pv.suggestSuggested
       ? tgButton('desc_suggest', `suggest:${cat.id}`, suggest.label, suggest.style) : null,
     desc_change: () => !pv.suggestMode && !locked && current
-      ? tgButton('desc_change', `vote:${cat.id}`, vote.label, vote.style) : null,
+      ? tgButton('desc_change', `vote:${cat.id}`, voteButton.label, voteButton.style) : null,
     desc_vote: () => !pv.suggestMode && !locked && !current
-      ? tgButton('desc_vote', `vote:${cat.id}`, vote.label, vote.style) : null,
+      ? tgButton('desc_vote', `vote:${cat.id}`, voteButton.label, voteButton.style) : null,
     desc_back: () => tgButton('desc_back', `back:${cat.id}`, back.label, back.style)
   }));
   return tgMessage(text, rows, {photo: cat.media || ''});
