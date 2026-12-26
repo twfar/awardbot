@@ -110,7 +110,7 @@ function navigate() {
   current.setAttribute('aria-current','page');
   document.querySelectorAll('section').forEach(el=>el.hidden='#'+el.id!==current.hash);
   $('heading').textContent = current.textContent;
-  document.title = current.textContent+' · Голос премии';
+  document.title = current.textContent+' · awardbot';
   $('new').hidden = !['#cats','#overview'].includes(current.hash);
   current.scrollIntoView({block:'nearest',inline:'nearest'});
   window.scrollTo(0,0);
