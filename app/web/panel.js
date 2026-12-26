@@ -16,7 +16,15 @@ const paths = {
   people:'M5 8a4 4 0 1 0 8 0 4 4 0 0 0-8 0 M2 20q0-5 7-5t7 5 M16 4q6 4 0 8 M18 15q4 1 4 5',
   arrow:'M4 12h16m-6-6 6 6-6 6', save:'M4 12l5 5L20 6',
   trash:'M3 6h18 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7',
-  up:'M6 15l6-6 6 6', down:'M6 9l6 6 6-6', grip:'M9 6h.2 M15 6h.2 M9 12h.2 M15 12h.2 M9 18h.2 M15 18h.2'
+  up:'M6 15l6-6 6 6', down:'M6 9l6 6 6-6', grip:'M9 6h.2 M15 6h.2 M9 12h.2 M15 12h.2 M9 18h.2 M15 18h.2',
+  home:'M3 11l9-8 9 8 M5 10v10h14V10 M10 20v-6h4v6',
+  list:'M8 6h13 M8 12h13 M8 18h13 M3.5 6h.01 M3.5 12h.01 M3.5 18h.01',
+  file:'M14 3H6v18h12V7z M14 3v4h4 M9 12h6 M9 16h6',
+  pointer:'M9 9l5 12 1.8-5.2L21 14z M7.2 2.2 8 5.1 M5.1 8 2.2 7.2 M14 4.1 12 6.2 M6.2 12 4.1 14',
+  bell:'M6 10a6 6 0 0 1 12 0c0 5 2 6.5 2 6.5H4S6 15 6 10 M10.3 20a2 2 0 0 0 3.4 0',
+  chevron:'M6 9l6 6 6-6', image:'M3 5h18v14H3z M3 16l5-5 4 4 3-3 6 6 M15.5 9h.01',
+  eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
+  eyeOff:'M3 3l18 18 M10.6 5.1A10.6 10.6 0 0 1 12 5c6 0 10 7 10 7a17.6 17.6 0 0 1-3.4 4.2 M6.2 6.3A17.5 17.5 0 0 0 2 12s4 7 10 7a10.5 10.5 0 0 0 5.8-1.7 M10 10a3 3 0 0 0 4 4'
 };
 const icon = name => `<svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="${paths[name]}"/></svg>`;
 const repeat = (n, draw) => Array.from({length:n}, (_, i) => draw(i)).join('');
@@ -31,9 +39,12 @@ $('date').textContent = today[0].toUpperCase()+today.slice(1);
 document.querySelectorAll('[data-icon]').forEach(el => el.insertAdjacentHTML('afterbegin',icon(el.dataset.icon)));
 $('mark').innerHTML = repeat(12, i=>`<path transform="rotate(${30*i})" d="M0 -24L5 -12 0 -6 -5 -12Z"/>`);
 $('waves').innerHTML = repeat(23,i=>`<path d="M-10 ${46+6*i} C90 ${-80+12*i} 136 ${275-9*i} 270 ${157-5*i}"/>`);
-document.querySelectorAll('.stats article').forEach((card,i)=>{
-  const shape = ['<ellipse rx="24" ry="61"/>','<rect x="-45" y="-45" width="90" height="90" rx="9"/>','<circle cx="22" r="38"/>'][i];
-  card.insertAdjacentHTML('beforeend',`<svg class="art" aria-hidden="true" viewBox="-65 -65 130 130">${repeat(18,j=>`<g transform="rotate(${[10,5,20][i]*j})">${shape}</g>`)}</svg>`);
+document.querySelectorAll('.stats').forEach(box=>{
+  const shapes=['<ellipse rx="24" ry="61"/>','<rect x="-45" y="-45" width="90" height="90" rx="9"/>','<circle cx="22" r="38"/>'];
+  [...box.children].filter(child=>child.tagName==='ARTICLE').forEach((card,i)=>{
+    if(i>2) return;
+    card.insertAdjacentHTML('beforeend',`<svg class="art" aria-hidden="true" viewBox="-65 -65 130 130">${repeat(18,j=>`<g transform="rotate(${[10,5,20][i]*j})">${shapes[i]}</g>`)}</svg>`);
+  });
 });
 
 let state, selected, timer, editingPerson, sending=false, refreshVersion=0;
@@ -86,7 +97,6 @@ async function api(path, data) {
   }
 
   if (response.status===429) throw Error('Слишком много попыток. Подождите минуту.');
-  if (path==='password' && response.status===403) throw Error('Неверный текущий пароль');
   if (!response.ok) {
     const error=await response.json().catch(()=>({}));
     throw Error(error.error || 'Не удалось выполнить запрос. Проверьте данные и подключение.');
@@ -104,7 +114,9 @@ function navigate() {
   $('new').hidden = !['#cats','#overview'].includes(current.hash);
   current.scrollIntoView({block:'nearest',inline:'nearest'});
   window.scrollTo(0,0);
+  if (current.hash==='#home' && typeof refreshHomeLoad==='function') refreshHomeLoad();
   if (state && current.hash==='#results') refresh().catch(e=>notify(e.message));
+  if (state && current.hash==='#buttons') renderButtonEditor();
 }
 window.addEventListener('hashchange',navigate);
 window.addEventListener('pageshow',event=>{ if(event.persisted) location.reload(); });
@@ -121,7 +133,7 @@ function results(cat) {
       <b>${number(p.votes)} · ${number(Math.round(pct*10)/10)}%</b></div>
       <div class="track"><div style="width:${pct}%"></div></div></div>`;
   }).join('');
-  return `<article><div class="row"><h2>${escapeText(cat.name)}</h2><small>Голоса · ${number(cat.total)} &nbsp; Пропуски · ${number(cat.skipped)}</small></div>
+  return `<article><div class="row"><h2>${escapeText(cat.name)}</h2><small>Голоса · ${number(cat.total)}</small></div>
     ${scores || '<p>В этой номинации пока нет номинантов.</p>'}</article>`;
 }
 function renderEditor() {
@@ -183,21 +195,32 @@ async function refresh() {
   $('total').textContent = number(state.total);
   $('people').textContent = number(state.categories.reduce((n,c)=>n+c.candidates.length,0));
   $('users').textContent = number(state.users);
+  $('homeVotes').textContent = number(state.total);
+  $('homeUsers').textContent = number(state.users);
+  $('homeCats').textContent = number(state.categories.length);
+  $('botToken').placeholder = state.configured ? 'Токен сохранён — вставьте новый для замены' : 'Вставьте токен от BotFather';
   updateSend();
   const status=botStates[state.bot_status] || botStates.offline;
   $('audience').textContent = state.bot_status==='online' ? 'Участники, написавшие боту. Доставка зависит от доступности чата.' : status[1];
   $('connection').textContent=status[0];
   $('status').textContent=status[1];
   if(!$('revote').disabled) $('revote').checked = state.revote;
+  if(!$('suggest').disabled) $('suggest').checked = state.suggest;
   $('summary').innerHTML = state.categories.map(summary).join('') || empty;
   updateScope();
   $('scores').innerHTML = state.categories.map(results).join('') || `<article>${empty}</article>`;
+  renderSuggestions();
   renderEditor();
+  renderButtonEditor();
   if(location.hash==='#results' && state.categories.length && $('filters').checkValidity()) {
     await showHours().catch(err=>notify(err.message));
   }
 }
-$('refresh').onclick = action($('refresh'),async()=>{await refresh();notify('Данные обновлены');});
+$('refresh').onclick = action($('refresh'),async()=>{
+  await refresh();
+  if (typeof refreshHomeLoad==='function') await refreshHomeLoad();
+  notify('Данные обновлены');
+});
 function editName(person=null){
   editingPerson=person;
   $('dialogTitle').textContent=person?'Переименовать номинанта':'Новая номинация';
@@ -398,6 +421,18 @@ $('revote').onchange=action($('revote'),async()=>{
   try {await api('revote',{value});state.revote=value;notify('Настройки сохранены');}
   catch(err) {$('revote').checked=!value;throw err;}
 });
+$('suggest').onchange=action($('suggest'),async()=>{
+  const value=$('suggest').checked;
+  try {await api('suggest',{value});state.suggest=value;notify('Настройки сохранены');}
+  catch(err) {$('suggest').checked=!value;throw err;}
+});
+function renderSuggestions() {
+  const data = state.suggestions || [];
+  $('suggestGroups').innerHTML = data.map(group => `<div class="suggest-group">
+    <h3>${escapeText(group.name)}</h3>
+    ${group.names.map(name => `<div class="suggest-item">${escapeText(name)}</div>`).join('')}
+  </div>`).join('') || '<p>Предложений пока нет.</p>';
+}
 submit('mail',async()=>{
   required('message');
   if (!confirm('Отправить сообщение всем участникам ('+number(state.users)+')?')) return;
@@ -411,12 +446,31 @@ submit('mail',async()=>{
   } catch(err){ $('delivery').textContent=err.message; }
   finally { sending=false; }
 });
-submit('passwordForm',async()=>{
-  const current=$('current').value, next=$('nextPassword').value, confirm=$('confirmPassword').value;
-  if(next!==confirm) throw Error('Пароли не совпадают');
-  if(next===current || !next.trim() || new TextEncoder().encode(next).length>256) throw Error('Выберите другой пароль длиной до 256 байт');
-  await api('password',{current,new:next,confirm});
-  $('passwordForm').reset(); notify('Пароль изменён. Остальные сеансы завершены.');
+function setTokenVisibility(visible){
+  const input=$('botToken'), eye=$('tokenEye');
+  input.type=visible?'text':'password';
+  eye.setAttribute('aria-pressed',String(visible));
+  eye.setAttribute('aria-label',visible?'Скрыть токен':'Показать токен');
+  eye.title=visible?'Скрыть токен':'Показать токен';
+  eye.innerHTML=icon(visible?'eyeOff':'eye');
+}
+$('tokenEye').onclick=()=>setTokenVisibility($('botToken').type==='password');
+submit('tokenForm',async()=>{
+  const token=$('botToken').value.trim();
+  if(!/^\d+:[A-Za-z0-9_-]{1,254}$/.test(token)) throw Error('Проверьте формат токена: он должен иметь вид 123456789:AAA…');
+  $('tokenState').textContent='';
+  const result=await api('token',{token});
+  $('tokenForm').reset();
+  setTokenVisibility(false);
+  state.configured=true;
+  state.bot_status=result.bot_status || 'connecting';
+  $('botToken').placeholder='Токен сохранён — вставьте новый для замены';
+  $('status').textContent=botStates[state.bot_status]?.[1] || botStates.connecting[1];
+  $('connection').textContent=botStates[state.bot_status]?.[0] || botStates.connecting[0];
+  $('tokenState').textContent='Токен сохранён. Бот подключается…';
+  notify('Токен сохранён');
+  setTimeout(()=>refresh().catch(()=>{}),3000);
+  setTimeout(()=>refresh().catch(()=>{}),8000);
 });
 document.addEventListener('DOMContentLoaded',()=>{
   navigate();

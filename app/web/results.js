@@ -158,6 +158,7 @@ submit('revokeForm',async()=>{
   }
   notify('Отозвано голосов · '+number(result.revoked));
   await refresh();
+  await showHours().catch(()=>{});
 });
 
 function csvCell(value){

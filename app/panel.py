@@ -1,6 +1,11 @@
 """Admin panel queries. Only return information meant for the browser."""
 from urllib.parse import urlsplit
 
+try:
+    from . import ui_buttons, ui_texts
+except ImportError:
+    import ui_buttons, ui_texts
+
 
 class InvalidInput(ValueError):
     pass
@@ -42,7 +47,7 @@ def validate_media(media):
 
 def state(c):
     c.execute('BEGIN')
-    categories = {cat['id']: dict(cat, candidates=[], total=0, skipped=0)
+    categories = {cat['id']: dict(cat, candidates=[], total=0)
                   for cat in c.execute('SELECT * FROM categories ORDER BY pos,id')}
     for pid, cid, name, count in c.execute('''
             SELECT p.id,p.category_id,p.name,COUNT(v.id) FROM candidates p
@@ -50,14 +55,26 @@ def state(c):
             GROUP BY p.id ORDER BY p.id'''):
         categories[cid]['candidates'].append(dict(id=pid, name=name, votes=count))
         categories[cid]['total'] += count
-    for cid, count in c.execute('''SELECT category_id,COUNT(*) FROM votes
-                                   WHERE is_revoked=0 AND candidate_id IS NULL GROUP BY category_id'''):
-        categories[cid]['skipped'] = count
     settings = dict(c.execute('SELECT k,v FROM settings'))
     users = c.execute('SELECT COUNT(*) FROM users').fetchone()[0]
+    texts = ui_texts.load(c)
     return dict(users=users, categories=list(categories.values()), welcome=settings['welcome'],
                 welcome_media=settings.get('welcome_media', ''),
-                revote=settings['revote'] == 'true', total=sum(x['total'] for x in categories.values()))
+                revote=settings['revote'] == 'true', total=sum(x['total'] for x in categories.values()),
+                suggest=settings.get('suggest_mode') == 'true', suggestions=suggestions(c),
+                buttons=ui_buttons.load(c), button_screens=ui_buttons.catalog(),
+                texts=dict(texts), texts_disabled=sorted(texts.disabled),
+                text_screens=ui_texts.catalog())
+
+
+def suggestions(c):
+    groups = {}
+    for cid, category, name in c.execute('''SELECT s.category_id, c.name, s.name
+                                            FROM suggestions s
+                                            JOIN categories c ON c.id=s.category_id
+                                            ORDER BY c.pos, c.id, s.id'''):
+        groups.setdefault(cid, {'id': cid, 'name': category, 'names': []})['names'].append(name)
+    return list(groups.values())
 
 
 def modify(c, operation, data):
@@ -95,6 +112,90 @@ def modify(c, operation, data):
         if type(data.get('value')) is not bool:
             raise InvalidInput('Выберите режим переголосования.')
         row = c.execute("UPDATE settings SET v=? WHERE k='revote'", ('true' if data['value'] else 'false',))
+    elif operation == 'suggest':
+        if type(data.get('value')) is not bool:
+            raise InvalidInput('Выберите режим предложки.')
+        row = c.execute("UPDATE settings SET v=? WHERE k='suggest_mode'",
+                        ('true' if data['value'] else 'false',))
+    elif operation == 'buttons':
+        items, text_items = data.get('buttons'), data.get('texts')
+        for part in (items, text_items):
+            if part is not None and not isinstance(part, dict):
+                raise InvalidInput('Проверьте формат данных.')
+        if not items and not text_items:
+            raise InvalidInput('Нет изменений для сохранения.')
+        clean, clean_texts = [], []
+        if items:
+            if len(items) > len(ui_buttons.DEFAULTS):
+                raise InvalidInput('Слишком много кнопок в одном запросе.')
+            for key, item in items.items():
+                if key not in ui_buttons.DEFAULTS:
+                    raise InvalidInput('Неизвестная кнопка. Обновите страницу.')
+                if not isinstance(item, dict):
+                    raise InvalidInput('Проверьте формат данных кнопки.')
+                raw, style = item.get('label'), item.get('style')
+                if not isinstance(raw, str) or '\x00' in raw:
+                    raise InvalidInput('Введите текст кнопки.')
+                value = ' '.join(raw.split())
+                if not value:
+                    raise InvalidInput('Текст кнопки не может быть пустым.')
+                if len(value) > ui_buttons.LABEL_LIMIT:
+                    raise InvalidInput(f'Текст кнопки — не больше {ui_buttons.LABEL_LIMIT} символов.')
+                if style not in ui_buttons.STYLES:
+                    raise InvalidInput('Выберите цвет кнопки из списка.')
+                clean.append((key, value, style))
+        if text_items:
+            if len(text_items) > len(ui_texts.DEFAULTS):
+                raise InvalidInput('Слишком много текстов в одном запросе.')
+            hidden = ui_texts.load(c).disabled
+            for key, item in text_items.items():
+                if isinstance(item, dict):
+                    if set(item) - {'value', 'enabled'}:
+                        raise InvalidInput('Проверьте формат данных.')
+                    value = item.get('value')
+                    enabled = item.get('enabled', key not in hidden)
+                    if type(enabled) is not bool:
+                        raise InvalidInput('Проверьте формат данных.')
+                else:
+                    value, enabled = item, key not in hidden
+                try:
+                    clean_texts.append((key, ui_texts.check(key, value, enabled), 1 if enabled else 0))
+                except ValueError as error:
+                    raise InvalidInput(str(error)) from None
+        c.executemany('''INSERT INTO bot_buttons(key,label,style) VALUES(?,?,?)
+                         ON CONFLICT(key) DO UPDATE SET label=excluded.label,style=excluded.style''', clean)
+        c.executemany('''INSERT INTO bot_texts(key,value,enabled) VALUES(?,?,?)
+                         ON CONFLICT(key) DO UPDATE SET value=excluded.value,enabled=excluded.enabled''', clean_texts)
+        texts = ui_texts.load(c)
+        return {'ok': True, 'buttons': ui_buttons.load(c), 'texts': dict(texts),
+                'texts_disabled': sorted(texts.disabled)}
+    elif operation == 'reset_buttons':
+        keys = data.get('keys')
+        if keys is None:
+            clean = list(ui_buttons.DEFAULTS)
+        elif (isinstance(keys, list) and 0 < len(keys) <= len(ui_buttons.DEFAULTS)
+              and all(isinstance(key, str) for key in keys)):
+            if any(key not in ui_buttons.DEFAULTS for key in keys):
+                raise InvalidInput('Неизвестная кнопка. Обновите страницу.')
+            clean = list(dict.fromkeys(keys))
+        else:
+            raise InvalidInput('Проверьте список кнопок.')
+        c.executemany('DELETE FROM bot_buttons WHERE key=?', [(key,) for key in clean])
+        return {'ok': True, 'buttons': ui_buttons.load(c)}
+    elif operation == 'reset_texts':
+        keys = data.get('keys')
+        if keys is None:
+            clean = list(ui_texts.DEFAULTS)
+        elif (isinstance(keys, list) and 0 < len(keys) <= len(ui_texts.DEFAULTS)
+              and all(isinstance(key, str) for key in keys)):
+            if any(key not in ui_texts.DEFAULTS for key in keys):
+                raise InvalidInput('Неизвестный текст. Обновите страницу.')
+            clean = list(dict.fromkeys(keys))
+        else:
+            raise InvalidInput('Проверьте список текстов.')
+        c.executemany('DELETE FROM bot_texts WHERE key=?', [(key,) for key in clean])
+        texts = ui_texts.load(c)
+        return {'ok': True, 'texts': dict(texts), 'texts_disabled': sorted(texts.disabled)}
     elif operation == 'reorder':
         ids = [r[0] for r in c.execute('SELECT id FROM categories ORDER BY pos,id')]
         a, b = positive_id(data, 'a'), positive_id(data, 'b')

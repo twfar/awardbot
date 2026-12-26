@@ -1,19 +1,48 @@
 """Telegram transport and single-message navigation in private chats."""
+import http.client
 import json
 import mimetypes
 import secrets
+import threading
 import time
-import urllib.error
-import urllib.request
 from http.client import HTTPException
 from pathlib import Path
 
 if __package__:
-    from . import voting
+    from . import ui_texts, voting
 else:
-    import voting
+    import ui_texts, voting
 
 UPLOADS = Path(__file__).resolve().parent / 'uploads'
+API_HOST = 'api.telegram.org'
+SAFE_RETRY = {'getMe', 'getUpdates', 'answerCallbackQuery',
+              'editMessageText', 'editMessageMedia', 'deleteMessage'}
+_LOCAL = threading.local()
+
+
+def _connection(timeout):
+    """Return this thread's kept-alive HTTPS connection to the Bot API.
+
+    Reusing one TLS connection avoids a fresh handshake for every button
+    press; on this network new handshakes can stall for several seconds.
+    """
+    conn = getattr(_LOCAL, 'connection', None)
+    if conn is None:
+        conn = http.client.HTTPSConnection(API_HOST, timeout=timeout)
+        _LOCAL.connection = conn
+    else:
+        conn.timeout = timeout
+        if conn.sock is not None:
+            conn.sock.settimeout(timeout)
+    return conn
+
+
+def _drop_connection(conn):
+    try:
+        conn.close()
+    finally:
+        if getattr(_LOCAL, 'connection', None) is conn:
+            _LOCAL.connection = None
 
 
 class TelegramError(Exception):
@@ -85,30 +114,48 @@ def request(token, method, fields):
     else:
         data = json.dumps(body_fields, ensure_ascii=False).encode()
         content_type = 'application/json'
-    req = urllib.request.Request(
-        'https://api.telegram.org/bot' + token + '/' + method,
-        data=data,
-        headers={'Content-Type': content_type},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=40 if method == 'getUpdates' else 10) as r:
-            result = json.load(r)
-    except urllib.error.HTTPError as error:
-        with error:
+    target = '/bot' + token + '/' + method
+    timeout = 40 if method == 'getUpdates' else 10
+    retried = False
+    while True:
+        reused = getattr(_LOCAL, 'connection', None) is not None
+        conn = _connection(timeout)
+        try:
+            conn.request('POST', target, data, {'Content-Type': content_type})
+            response = conn.getresponse()
             try:
-                result = json.load(error)
-            except ValueError:
-                raise TelegramError(error.code) from None
-            result.setdefault('error_code', error.code)
+                raw = response.read()
+            finally:
+                response.close()
+            status = response.status
+            if response.will_close:
+                _drop_connection(conn)
+        except (OSError, HTTPException):
+            _drop_connection(conn)
+            if reused and not retried and method in SAFE_RETRY:
+                retried = True
+                continue
+            raise
+        break
+    try:
+        result = json.loads(raw)
+        if not isinstance(result, dict):
+            raise ValueError
+    except ValueError:
+        _drop_connection(conn)
+        raise TelegramError(status) from None
     if not result.get('ok'):
-        raise TelegramError(result.get('error_code', 0), result.get('description', ''),
+        raise TelegramError(result.get('error_code', status), result.get('description', ''),
                             result.get('parameters', {}).get('retry_after', 0))
     return result['result']
 
 
 def answer(api, query, notice):
+    payload = {'callback_query_id': query['id']}
+    if notice:
+        payload['text'] = notice
     try:
-        api('answerCallbackQuery', callback_query_id=query['id'], text=notice)
+        api('answerCallbackQuery', **payload)
     except (TelegramError, OSError, HTTPException):
         # A callback can expire while the bot is offline. Still update the screen.
         pass
@@ -211,37 +258,58 @@ def handle_update(c, update, api, bot_id):
     if not sender or sender.get('is_bot'):
         return
     uid = str(sender['id'])
+    texts = ui_texts.load(c)
     source = message or query.get('message', {})
     chat = source.get('chat', {})
     if chat.get('type', 'private') != 'private' or str(chat.get('id', uid)) != uid:
         if query:
-            answer(api, query, 'Откройте личный чат с ботом')
+            answer(api, query, ui_texts.fill(texts, 'notice_private'))
         return
     previous = c.execute('SELECT message_id,controls FROM bot_screens WHERE user_id=? AND bot_id=?',
                          (uid, bot_id)).fetchone()
     if message:
         with c:
             c.execute('INSERT OR IGNORE INTO users(id) VALUES(?)', (uid,))
-        command = message.get('text', '').split(maxsplit=1)
+        raw = message.get('text', '')
+        command = raw.split(maxsplit=1)
         if command and command[0].partition('@')[0] == '/start':
+            with c:
+                c.execute('DELETE FROM suggestion_pending WHERE user_id=? AND bot_id=?', (uid, bot_id))
             start(c, uid, bot_id, previous, api)
+            return
+        pending = c.execute('SELECT category_id FROM suggestion_pending WHERE user_id=? AND bot_id=?',
+                            (uid, bot_id)).fetchone()
+        if pending and not raw.startswith('/'):
+            row = c.execute('SELECT media FROM categories WHERE id=?', (pending[0],)).fetchone()
+            has_photo = bool(row and row[0] and row[0].startswith('/uploads/'))
+            view, keep = voting.submit_suggestion(c, uid, pending[0], raw)
+            if not keep:
+                with c:
+                    c.execute('DELETE FROM suggestion_pending WHERE user_id=? AND bot_id=?', (uid, bot_id))
+            if previous:
+                message_id = edit(api, uid, previous['message_id'], view, has_photo=has_photo)
+            else:
+                message_id = send_view(api, uid, view)
+            remember(c, uid, bot_id, message_id, view)
         return
 
     message_id = source.get('message_id')
     if not message_id or (previous and previous['message_id'] != message_id):
-        answer(api, query, 'Это старое меню. Откройте текущее через /start.')
+        answer(api, query, ui_texts.fill(texts, 'notice_old_menu'))
         return
     data = query.get('data', '')
     keyboard = source.get('reply_markup', {}).get('inline_keyboard', [])
     # A queued update contains an older copy of the keyboard. Check the last
     # successfully rendered controls as well, especially when confirming a vote.
     if previous and data not in json.loads(previous['controls']) and data not in ('menu', 'home'):
-        answer(api, query, 'Экран уже изменился. Используйте текущие кнопки.')
+        answer(api, query, ui_texts.fill(texts, 'notice_changed'))
         return
-    if not previous and data.startswith(('s:', 'ok:')):
-        view, notice = voting.menu(c, uid), 'Откройте номинацию заново'
+    if not previous and data.startswith('ok:'):
+        view, notice = voting.menu(c, uid), ui_texts.fill(texts, 'notice_stale')
     else:
-        view, notice = voting.navigate(c, uid, data, keyboard)
+        with c:
+            c.execute('DELETE FROM suggestion_pending WHERE user_id=? AND bot_id=?', (uid, bot_id))
+        view, notice = voting.navigate(c, uid, data, keyboard, bot_id)
     answer(api, query, notice)
     # The message in a queued update may differ from the actual screen.
     # Telegram treats a repeated identical edit as a harmless no-op.

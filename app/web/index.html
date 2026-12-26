@@ -7,16 +7,21 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/panel.css">
   <script defer src="/panel.js"></script>
+  <script defer src="/buttons.js"></script>
   <script defer src="/results.js"></script>
+  <script defer src="/home.js"></script>
 </head>
 <body>
   <aside>
     <div class="brand"><svg id="mark" viewBox="-24 -24 48 48" aria-hidden="true"></svg>Голос премии</div>
     <nav aria-label="Панель управления">
+      <a href="#home" data-icon="home">Главная</a>
       <a href="#overview" data-icon="grid">Обзор</a>
       <a href="#cats" data-icon="cup">Номинации</a>
       <a href="#results" data-icon="chart">Результаты</a>
+      <a href="#suggestions" data-icon="edit">Предложки</a>
       <a href="#broadcast" data-icon="send">Рассылка</a>
+      <a href="#buttons" data-icon="pointer">Кнопки и тексты</a>
       <a href="#settings" data-icon="settings">Настройки</a>
     </nav>
     <svg id="waves" viewBox="0 0 260 240" aria-hidden="true"></svg>
@@ -28,7 +33,28 @@
       <button class="quiet" id="refresh" data-icon="refresh">Обновить</button>
       <form method="post" action="/logout"><button class="quiet" data-icon="logout">Выйти</button></form>
     </div>
-    <header><h1 id="heading">Обзор</h1><button class="primary" id="new" data-icon="plus">Новая номинация</button></header>
+    <header><h1 id="heading">Главная</h1><button class="primary" id="new" data-icon="plus">Новая номинация</button></header>
+    <section id="home">
+      <div class="stats">
+        <article><span data-icon="check">Всего голосов</span><strong id="homeVotes">—</strong></article>
+        <article><span data-icon="people">Пользователи бота</span><strong id="homeUsers">—</strong></article>
+        <article><span data-icon="cup">Номинации</span><strong id="homeCats">—</strong></article>
+      </div>
+      <article class="load-card">
+        <div class="row load-head">
+          <div class="load-copy">
+            <h2>Нагрузка на сервер</h2>
+            <p>Загрузка процессора и оперативной памяти сервера. График обновляется автоматически.</p>
+          </div>
+          <div class="load-now" aria-live="polite">
+            <span class="load-chip cpu"><i aria-hidden="true"></i>Процессор<b id="loadCpu">—</b></span>
+            <span class="load-chip ram"><i aria-hidden="true"></i>Память<b id="loadRam">—</b></span>
+          </div>
+        </div>
+        <div id="loadChart" class="load-chart"></div>
+        <small id="loadNote" role="status">Загружаем данные о нагрузке…</small>
+      </article>
+    </section>
     <section id="overview">
       <div class="stats">
         <article><span data-icon="check">Всего голосов</span><strong id="total">—</strong></article>
@@ -120,21 +146,78 @@
       <div id="scoreHeading" class="row" hidden><h2>Итоги за всё время</h2><button id="export" class="quiet" data-icon="download">Скачать CSV</button></div>
       <div id="scores"></div>
     </section>
+    <section hidden id="suggestions">
+      <article><h2>Предложения</h2><p>Все предложения участников, сгруппированные по номинациям.</p><div id="suggestGroups"></div></article>
+    </section>
     <section hidden id="broadcast"><div class="columns"><article>
       <form id="mail"><h2><label for="message">Сообщение участникам</label></h2><textarea required id="message" rows="8" maxlength="4096" placeholder="Введите текст рассылки"></textarea>
       <button class="primary" id="send" data-icon="send" disabled>Отправить рассылку</button><div id="delivery" role="status"></div></form></article>
       <article><h2>Получатели</h2><strong id="users">—</strong><p id="audience"></p></article></div>
     </section>
-    <section hidden id="settings"><div class="columns"><div class="stack">
-      <article><h2>Правила голосования</h2><label class="row switch">Разрешить переголосование<input type="checkbox" role="switch" id="revote"></label><p>При повторном голосовании новый выбор заменит предыдущий в той же номинации.</p></article>
-      <article><h2>Telegram-бот</h2><p id="status"></p><p>Запустите <code>start.bat</code> и один раз введите токен от BotFather. Он сохранится в <code>.env</code>.</p><p>Для замены выполните <code>python app/config.py --replace</code> и перезапустите бота.</p></article>
+    <section hidden id="buttons">
+      <article class="be-screens-card">
+        <div class="row be-screens-head">
+          <div><h2>Экраны бота</h2><p>Каждый экран — отдельная группа кнопок и системных текстов. Настройте подписи, цвета и строки с переменными, а справа сразу смотрите, как это увидит участник.</p></div>
+          <button type="button" class="quiet" id="buttonsResetAll" data-icon="refresh">Сбросить все</button>
+        </div>
+        <div id="screenTabs" class="screen-tabs" role="group" aria-label="Экраны бота"></div>
+      </article>
+      <div class="be-grid">
+        <article class="be-edit" id="beEditor">
+          <div class="be-edit-head">
+            <div><small id="beStep"></small><h2 id="beScreenTitle"></h2><p id="beScreenNote"></p></div>
+            <span class="be-count" id="beCount"></span>
+          </div>
+          <div id="buttonList" class="button-list"></div>
+          <div class="be-savebar" id="beSavebar">
+            <small id="beDirty" role="status"></small>
+            <div class="be-save-actions">
+              <button type="button" class="quiet" id="beDiscard">Отменить</button>
+              <button type="button" class="primary" id="beSave" data-icon="save">Сохранить</button>
+            </div>
+          </div>
+        </article>
+        <div class="be-preview-col" role="region" aria-label="Живой предпросмотр">
+          <div class="be-preview-head">
+            <div><small>Живой предпросмотр</small><h2 id="previewTitle" aria-live="polite">Приветствие</h2></div>
+            <button type="button" class="quiet" id="previewReset" data-icon="refresh" title="Вернуть пример для выбранной кнопки">Сбросить</button>
+          </div>
+          <div id="previewVariants" class="pv-variants" role="group" aria-label="Вариант экрана"></div>
+          <div class="pv-stage">
+            <div class="tg-phone">
+              <div class="tg-chat">
+                <div class="tg-top" aria-hidden="true">
+                  <svg class="tg-ico" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+                  <svg class="tg-avatar" id="tgAvatar" viewBox="-24 -24 48 48"></svg>
+                  <div class="tg-who"><b>Голос премии</b><small>бот</small></div>
+                  <svg class="tg-ico tg-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg>
+                </div>
+                <div class="tg-body" id="previewBody" tabindex="-1"></div>
+                <div class="tg-compose" aria-hidden="true">
+                  <span class="tg-input">Сообщение</span>
+                  <span class="tg-send"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="pv-note" id="previewNote">Нажимайте кнопки в макете — экран будет меняться, как в настоящем боте.</p>
+        </div>
       </div>
-      <article><h2>Смена пароля</h2><form id="passwordForm">
-        <label>Текущий пароль<input id="current" type="password" autocomplete="current-password" required></label>
-        <label>Новый пароль<input id="nextPassword" type="password" autocomplete="new-password" required></label>
-        <label>Повторите новый пароль<input id="confirmPassword" type="password" autocomplete="new-password" required></label>
-        <p>После смены пароля остальные сеансы завершатся.</p><button class="primary">Сменить пароль</button>
-      </form></article>
+    </section>
+    <section hidden id="settings"><div class="columns">
+      <article><h2>Правила голосования</h2><label class="row switch">Разрешить переголосование<input type="checkbox" role="switch" id="revote"></label><p>При повторном голосовании новый выбор заменит предыдущий в той же номинации.</p>
+        <label class="row switch">Режим предложки<input type="checkbox" role="switch" id="suggest"></label><p>В описании номинации кнопка голосования заменяется кнопкой предложения номинанта. Участник пишет имя текстом, а предложения собираются в разделе «Предложки».</p></article>
+      <article><h2>Telegram-бот</h2><p id="status"></p>
+        <form id="tokenForm">
+          <label for="botToken">Токен бота</label>
+          <div class="token-row">
+            <input id="botToken" name="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="256" required placeholder="Вставьте токен от BotFather" aria-describedby="tokenHint">
+            <button type="button" class="quiet token-eye" id="tokenEye" data-icon="eye" aria-label="Показать токен" aria-pressed="false" title="Показать токен"></button>
+          </div>
+          <small id="tokenHint">Токен хранится в файле <code>.env</code> и не показывается в панели. Вставьте новый токен, чтобы заменить сохранённый, — бот переподключится без перезапуска.</small>
+          <div class="row"><small id="tokenState" role="status"></small><button class="primary" data-icon="save">Сохранить токен</button></div>
+        </form>
+      </article>
     </div></section>
   </main>
   <dialog id="dialog" aria-labelledby="dialogTitle"><form id="create"><h2 id="dialogTitle">Новая номинация</h2><label for="name" id="nameLabel">Название кнопки в меню</label><input id="name" required autofocus maxlength="80" placeholder="Например, Событие года"><div class="row"><button type="button" id="cancel">Отмена</button><button id="saveName" class="primary">Создать</button></div></form></dialog>

@@ -5,7 +5,13 @@ import random
 import re
 from datetime import datetime, timezone
 
+if __package__:
+    from . import ui_buttons, ui_texts
+else:
+    import ui_buttons, ui_texts
+
 PAGE_SIZE = 10
+SUGGESTION_LIMIT = 100
 _TAG_RE = re.compile(r'<(/?)(b|i|u|strong|em|ins)\s*>', re.IGNORECASE)
 _TAG_MAP = {'b': 'b', 'strong': 'b', 'i': 'i', 'em': 'i', 'u': 'u', 'ins': 'u'}
 
@@ -39,35 +45,45 @@ def format_html(text):
     return ''.join(out)
 
 
+def compose(*parts):
+    """Join non-empty paragraphs; Telegram does not accept an empty message text."""
+    return '\n\n'.join(part for part in parts if part) or '\u200b'
+
+
 def revote_enabled(c):
     return c.execute("SELECT v FROM settings WHERE k='revote'").fetchone()[0] == 'true'
 
 
+def suggest_mode(c):
+    row = c.execute("SELECT v FROM settings WHERE k='suggest_mode'").fetchone()
+    return bool(row and row[0] == 'true')
+
+
+def normalize_suggestion(value):
+    if not isinstance(value, str) or '\x00' in value:
+        return ''
+    return ' '.join(value.split())
+
+
 def choose(c, uid, action, target, category=None):
     """Recheck eligibility under the write lock, even for an old confirmation."""
+    texts = ui_texts.load(c)
     with c:
         c.execute('BEGIN IMMEDIATE')
-        if action == 's':
-            row = c.execute('SELECT id FROM categories WHERE id=?', (target,)).fetchone()
-            pid = None
-        elif action == 'v':
-            row = c.execute('SELECT category_id FROM candidates WHERE id=?', (target,)).fetchone()
-            pid = target
-        else:
+        if action != 'v':
             raise ValueError('Неизвестное действие')
+        row = c.execute('SELECT category_id FROM candidates WHERE id=?', (target,)).fetchone()
         if not row or (category is not None and row[0] != category):
-            return 'Выбор больше недоступен'
+            return ui_texts.fill(texts, 'notice_gone')
         cid = row[0]
         old = c.execute('''SELECT id,candidate_id FROM votes
                            WHERE user_id=? AND category_id=? AND is_revoked=0''', (uid, cid)).fetchone()
         if old:
-            if old[1] is not None and (pid is None or pid == old[1] or not revote_enabled(c)):
-                return 'Вы уже голосовали в этой номинации'
-            if old[1] is None and pid is None:
-                return 'Номинация уже пропущена'
+            if old[1] is not None and (target == old[1] or not revote_enabled(c)):
+                return ui_texts.fill(texts, 'notice_already_voted')
             c.execute('UPDATE votes SET is_revoked=1 WHERE id=?', (old[0],))
-        c.execute('INSERT INTO votes(user_id,category_id,candidate_id) VALUES(?,?,?)', (uid, cid, pid))
-        return 'Номинация пропущена' if pid is None else 'Ваш голос учтён'
+        c.execute('INSERT INTO votes(user_id,category_id,candidate_id) VALUES(?,?,?)', (uid, cid, target))
+        return ui_texts.fill(texts, 'notice_voted')
 
 
 def button(text, data, style='default'):
@@ -82,6 +98,7 @@ def screen(text, rows, **options):
 
 
 def home(c):
+    cfg = ui_buttons.load(c)
     settings = dict(c.execute("SELECT k,v FROM settings WHERE k IN ('welcome','welcome_media')"))
     welcome = settings.get('welcome', '')
     media = settings.get('welcome_media', '')
@@ -91,7 +108,8 @@ def home(c):
             options['photo'] = media
         else:
             options['link_preview_options'] = dict(url=media, prefer_large_media=True, show_above_text=True)
-    return screen(format_html(welcome), [[button('Перейти к номинациям', 'menu')]], **options)
+    item = cfg['home_open']
+    return screen(format_html(welcome), [[button(item['label'], 'menu', item['style'])]], **options)
 
 
 def page_info(total, page):
@@ -100,35 +118,43 @@ def page_info(total, page):
     return page, pages, slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
 
 
-def arrows(page, pages, callback):
-    return [button(label, callback(i)) for i, label in [(page-1, '← Назад'), (page+1, 'Далее →')]
-            if 0 <= i < pages]
+def arrows(page, pages, callback, previous, following):
+    rows = []
+    if page > 0:
+        rows.append(button(previous['label'], callback(page-1), previous['style']))
+    if page + 1 < pages:
+        rows.append(button(following['label'], callback(page+1), following['style']))
+    return rows
 
 
-def menu(c, uid, message='Номинации', *, focus=None, page=0):
-    items = c.execute('''SELECT c.id,c.name,c.style,v.id,v.candidate_id
+def menu(c, uid, message=None, *, focus=None, page=0):
+    cfg = ui_buttons.load(c)
+    texts = ui_texts.load(c)
+    items = c.execute('''SELECT c.id,c.name,c.style,v.candidate_id
         FROM categories c LEFT JOIN votes v ON v.category_id=c.id AND v.user_id=? AND v.is_revoked=0
         ORDER BY c.pos,c.id''', (uid,)).fetchall()
     done = sum(item[3] is not None for item in items)
     if focus is not None:
         page = next((i // PAGE_SIZE for i, item in enumerate(items) if item[0] == focus), 0)
     page, pages, visible = page_info(len(items), page)
+    heading = ui_texts.fill(texts, 'menu_title') if message is None else message
     rows = []
-    for cid, name, style, vid, pid in items[visible]:
+    for cid, name, style, pid in items[visible]:
         if pid is not None:
             name, style = '✓ ' + name, 'success'
-        elif vid is not None:
-            name = '↷ ' + name
         rows.append([button(name, f'c:{cid}', style)])
     if pages > 1:
-        message += f' · {page+1} из {pages}'
-        rows.append(arrows(page, pages, lambda i: f'm:{i}'))
-    rows.append([button('← Главное меню', 'home')])
-    progress = f'Пройдено {done} из {len(items)}' if items else 'Номинации пока не добавлены.'
-    return screen(f'{message}\n\n{progress}', rows)
+        heading += ui_texts.fill(texts, 'pager', page=page + 1, pages=pages)
+        rows.append(arrows(page, pages, lambda i: f'm:{i}', cfg['menu_prev'], cfg['menu_next']))
+    rows.append([button(cfg['menu_home']['label'], 'home', cfg['menu_home']['style'])])
+    progress = (ui_texts.fill(texts, 'menu_progress', done=done, total=len(items))
+                if items else ui_texts.fill(texts, 'menu_empty'))
+    return screen(compose(heading, progress), rows)
 
 
-def description(cat, current=None, locked=False):
+def description(cat, current=None, locked=False, cfg=None, texts=None, suggest=False):
+    cfg = cfg or ui_buttons.DEFAULTS
+    texts = texts or ui_texts.DEFAULTS
     options = {}
     text = format_html(cat['description']) if cat['description'] else cat['name']
     if cat['description']:
@@ -142,22 +168,79 @@ def description(cat, current=None, locked=False):
     rows = []
     if current:
         name = html.escape(current) if cat['description'] else current
-        status = f'✓ Ваш голос — {name}'
+        status = ui_texts.fill(texts, 'desc_voted', name=name)
         if locked:
-            status += '\nПереголосование закрыто.'
-        if len(text) + len(status) + 2 <= 4096:
-            text += '\n\n' + status
-        else:
-            rows.append([button('✓ ' + current, f'back:{cid}', 'success')])
-    if not locked:
-        rows.append([button('Изменить выбор' if current else 'Голосовать', f'p:{cid}:0', 'primary')])
-    if not current:
-        rows.append([button('Пропустить', f's:{cid}')])
-    rows.append([button('← К номинациям', f'back:{cid}')])
+            locked_text = ui_texts.fill(texts, 'desc_locked')
+            status = '\n'.join(part for part in (status, locked_text) if part)
+        if status:
+            if len(text) + len(status) + 2 <= 4096:
+                text += '\n\n' + status
+            else:
+                rows.append([button('✓ ' + current, f'back:{cid}', 'success')])
+    if suggest:
+        item = cfg['desc_suggest']
+        rows.append([button(item['label'], f'sg:{cid}', item['style'])])
+    elif not locked:
+        key = 'desc_change' if current else 'desc_vote'
+        rows.append([button(cfg[key]['label'], f'p:{cid}:0', cfg[key]['style'])])
+    rows.append([button(cfg['desc_back']['label'], f'back:{cid}', cfg['desc_back']['style'])])
     return screen(text, rows, **options)
 
 
-def ballot(c, uid, cid, page=0, selected=0, *, category_name='', current=None):
+def suggestion_prompt(cat, cfg=None, texts=None, error=''):
+    cfg = cfg or ui_buttons.DEFAULTS
+    texts = texts or ui_texts.DEFAULTS
+    prompt = ui_texts.fill(texts, 'suggest_prompt', category=cat['name'])
+    text = compose(prompt or cat['name'], error)
+    options = {}
+    if cat['media']:
+        if cat['media'].startswith('/uploads/'):
+            options['photo'] = cat['media']
+        else:
+            options['link_preview_options'] = dict(url=cat['media'], prefer_large_media=True, show_above_text=True)
+    rows = [[button(cfg['desc_back']['label'], f'back:{cat["id"]}', cfg['desc_back']['style'])]]
+    return screen(text, rows, **options)
+
+
+def suggestion_sent(cat, cfg=None, texts=None):
+    cfg = cfg or ui_buttons.DEFAULTS
+    texts = texts or ui_texts.DEFAULTS
+    text = ui_texts.fill(texts, 'suggest_sent') or 'Предложение отправлено'
+    item = cfg['suggest_back']
+    return screen(text, [[button(item['label'], 'menu', item['style'])]])
+
+
+def submit_suggestion(c, uid, category_id, value):
+    """Save a typed proposal and return its screen plus whether to keep waiting for input."""
+    texts = ui_texts.load(c)
+    cfg = ui_buttons.load(c)
+    cat = c.execute('SELECT * FROM categories WHERE id=?', (category_id,)).fetchone()
+    if not cat:
+        view = menu(c, uid)
+        notice = ui_texts.fill(texts, 'notice_category_gone')
+        if notice:
+            view['text'] = compose(notice, view['text'])
+        return view, False
+    if not suggest_mode(c):
+        view = menu(c, uid, focus=category_id)
+        notice = ui_texts.fill(texts, 'notice_stale')
+        if notice:
+            view['text'] = compose(notice, view['text'])
+        return view, False
+    name = normalize_suggestion(value)
+    if not name or len(name) > SUGGESTION_LIMIT:
+        key = 'notice_suggest_empty' if not name else 'notice_suggest_too_long'
+        return suggestion_prompt(cat, cfg=cfg, texts=texts, error=ui_texts.fill(texts, key)), True
+    with c:
+        c.execute('BEGIN IMMEDIATE')
+        c.execute('INSERT INTO suggestions(user_id,category_id,name,name_key) VALUES(?,?,?,?)',
+                  (uid, category_id, name, name.casefold()))
+    return suggestion_sent(cat, cfg=cfg, texts=texts), False
+
+
+def ballot(c, uid, cid, page=0, selected=0, *, category_name='', current=None, cfg=None, texts=None):
+    cfg = cfg or ui_buttons.DEFAULTS
+    texts = texts or ui_texts.DEFAULTS
     people = c.execute('SELECT id,name FROM candidates WHERE category_id=? ORDER BY id', (cid,)).fetchall()
     random.Random(f'{uid}_{cid}').shuffle(people)
     page, pages, visible = page_info(len(people), page)
@@ -168,31 +251,34 @@ def ballot(c, uid, cid, page=0, selected=0, *, category_name='', current=None):
     for pid, name in people[visible]:
         data = f'v:{cid}:{page}:{pid}'
         rows.append([button('✓ ' + name, data, 'success') if pid == selected else button(name, data)])
-    title = 'Выберите номинанта' if people else 'Пока нет номинантов'
-    if category_name:
-        title = f'{category_name}\n\n{title}'
+    parts = [category_name] if category_name else []
+    parts.append(ui_texts.fill(texts, 'ballot_title' if people else 'ballot_empty'))
+    title = compose(*parts)
     if pages > 1:
-        title += f' · {page+1} из {pages}'
-        rows.append(arrows(page, pages, lambda i: f'p:{cid}:{i}:{selected}'))
+        title += ui_texts.fill(texts, 'pager', page=page + 1, pages=pages)
+        rows.append(arrows(page, pages, lambda i: f'p:{cid}:{i}:{selected}', cfg['ballot_prev'], cfg['ballot_next']))
     if current:
-        title += '\n\nСейчас ваш голос — ' + current
-    else:
-        rows.append([button('Пропустить', f's:{cid}')])
-    rows.append([button('← К номинациям', f'back:{cid}')])
+        hint = ui_texts.fill(texts, 'ballot_current', name=current)
+        if hint:
+            title += '\n\n' + hint
+    rows.append([button(cfg['ballot_back']['label'], f'back:{cid}', cfg['ballot_back']['style'])])
     if selected:
-        title += '\n\nВаш выбор — ' + names[selected]
-        rows.append([button('Подтвердить выбор', f'ok:{cid}:{selected}', 'primary')])
+        hint = ui_texts.fill(texts, 'ballot_pick', name=names[selected])
+        if hint:
+            title += '\n\n' + hint
+        rows.append([button(cfg['ballot_confirm']['label'], f'ok:{cid}:{selected}', cfg['ballot_confirm']['style'])])
     return screen(title, rows)
 
 
-def navigate(c, uid, data, keyboard):
+def navigate(c, uid, data, keyboard, bot_id=''):
+    texts = ui_texts.load(c)
     if data == 'home':
         return home(c), ''
     if data == 'menu':
         return menu(c, uid), ''
     action, *parts = data.split(':')
     if not parts or any(not p.isascii() or not p.isdigit() or len(p) > 18 for p in parts):
-        return menu(c, uid), 'Откройте номинацию заново'
+        return menu(c, uid), ui_texts.fill(texts, 'notice_stale')
     cid, *args = map(int, parts)
     if action == 'm':
         return menu(c, uid, page=cid), ''
@@ -200,22 +286,38 @@ def navigate(c, uid, data, keyboard):
         return menu(c, uid, focus=cid), ''
     cat = c.execute('SELECT * FROM categories WHERE id=?', (cid,)).fetchone()
     if not cat:
-        return menu(c, uid), 'Номинация недоступна'
-    if action in ('s', 'ok'):
-        if len(args) != int(action == 'ok') or not any(
-                b.get('callback_data') == data for row in keyboard for b in row):
-            return menu(c, uid, focus=cid), 'Откройте номинацию заново'
-        notice = choose(c, uid, 'v', args[0], cid) if action == 'ok' else choose(c, uid, 's', cid)
-        return menu(c, uid, focus=cid), notice
+        return menu(c, uid), ui_texts.fill(texts, 'notice_category_gone')
     vote = c.execute('''SELECT p.name FROM votes v JOIN candidates p ON p.id=v.candidate_id
                          WHERE v.user_id=? AND v.category_id=? AND v.is_revoked=0''', (uid, cid)).fetchone()
     current = vote[0] if vote else None
     locked = bool(current) and not revote_enabled(c)
+    suggesting = suggest_mode(c)
+    cfg = ui_buttons.load(c)
+    if action == 'sg':
+        if len(args) != 0 or not any(
+                b.get('callback_data') == data for row in keyboard for b in row):
+            return menu(c, uid, focus=cid), ui_texts.fill(texts, 'notice_stale')
+        if not suggesting:
+            return description(cat, current, locked, cfg=cfg, texts=texts), ui_texts.fill(texts, 'notice_stale')
+        with c:
+            c.execute('''INSERT INTO suggestion_pending(user_id,bot_id,category_id) VALUES(?,?,?)
+                         ON CONFLICT(user_id,bot_id) DO UPDATE SET category_id=excluded.category_id''',
+                      (uid, bot_id, cid))
+        return suggestion_prompt(cat, cfg=cfg, texts=texts), ''
+    if suggesting and action in ('p', 'v', 'ok'):
+        return description(cat, current, locked, cfg=cfg, texts=texts, suggest=True), ui_texts.fill(texts, 'notice_stale')
+    if action == 'ok':
+        if len(args) != 1 or not any(
+                b.get('callback_data') == data for row in keyboard for b in row):
+            return menu(c, uid, focus=cid), ui_texts.fill(texts, 'notice_stale')
+        notice = choose(c, uid, 'v', args[0], cid)
+        return menu(c, uid, focus=cid), notice
     if action == 'c' or locked:
-        return description(cat, current, locked), ''
+        return description(cat, current, locked, cfg=cfg, texts=texts, suggest=suggesting), ''
     if (action == 'p' and len(args) in (1, 2)) or (action == 'v' and len(args) == 2):
-        return ballot(c, uid, cid, *args, category_name=cat['name'], current=current), ''
-    return menu(c, uid), 'Откройте номинацию заново'
+        return ballot(c, uid, cid, *args, category_name=cat['name'], current=current,
+                      cfg=cfg, texts=texts), ''
+    return menu(c, uid), ui_texts.fill(texts, 'notice_stale')
 
 
 def instant(value):
@@ -232,7 +334,8 @@ def report(c, data, rollback=False):
     start, end = instant(data.get('from')), instant(data.get('to'))
     if start >= end or type(cid) is not int:
         raise ValueError('Invalid interval or category')
-    c.execute('BEGIN IMMEDIATE' if rollback else 'BEGIN')
+    if not c.in_transaction:
+        c.execute('BEGIN IMMEDIATE' if rollback else 'BEGIN')
     category = c.execute('SELECT name FROM categories WHERE id=?',(cid,)).fetchone()
     if not category:
         raise ValueError('Unknown category')
@@ -263,3 +366,40 @@ def report(c, data, rollback=False):
         count = c.execute(f'UPDATE votes SET is_revoked=1 WHERE {where}',args).rowcount
         return {'revoked':count},200
     return dict(hours=hours,count=sum(hours.values()),unknown=unknown,preview=digest.hexdigest()),200
+
+
+def restore_revoked(c, category_id, candidate_id=None, start=None, end=None, *, supersede=False):
+    """Restore previously revoked votes, preserving unique active choice constraint."""
+    if type(category_id) is not int:
+        raise ValueError('Invalid category')
+    where = 'category_id=? AND is_revoked=1 AND candidate_id IS NOT NULL'
+    args = [category_id]
+    if candidate_id is not None:
+        if type(candidate_id) is not int:
+            raise ValueError('Invalid candidate')
+        where += ' AND candidate_id=?'
+        args.append(candidate_id)
+    if start is not None:
+        where += ' AND created_at>=?'
+        args.append(instant(start) if isinstance(start, str) else start)
+    if end is not None:
+        where += ' AND created_at<?'
+        args.append(instant(end) if isinstance(end, str) else end)
+    if not c.in_transaction:
+        c.execute('BEGIN IMMEDIATE')
+    rows = c.execute(f'''SELECT id, user_id, category_id, candidate_id
+                        FROM votes WHERE {where} ORDER BY id''', args).fetchall()
+    restored = 0
+    conflicts = 0
+    for vid, uid, cid, _ in rows:
+        active = c.execute('SELECT id FROM votes WHERE user_id=? AND category_id=? AND is_revoked=0',
+                           (uid, cid)).fetchone()
+        if active:
+            if not supersede:
+                conflicts += 1
+                continue
+            c.execute('UPDATE votes SET is_revoked=1 WHERE id=?', (active[0],))
+        c.execute('UPDATE votes SET is_revoked=0 WHERE id=?', (vid,))
+        restored += 1
+    return {'restored': restored, 'conflicts': conflicts, 'total_matched': len(rows)}
+

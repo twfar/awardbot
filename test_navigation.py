@@ -31,7 +31,7 @@ class Chat(unittest.TestCase):
 
     def api(self, method, **data):
         if method == 'answerCallbackQuery':
-            self.notices.append(data['text'])
+            self.notices.append(data.get('text', ''))
             return True
         if method == 'sendMessage':
             self.sent += 1
@@ -107,7 +107,7 @@ class Chat(unittest.TestCase):
             panel.modify(c, 'revote', {'value': True})
         self.click('back:1')
         self.click('c:1')
-        self.assertNotIn('s:1', self.controls())
+        self.assertFalse(any(control.startswith('s:') for control in self.controls()))
         self.click('p:1:0')
         self.click('v:1:0:1')
         self.assertEqual(self.active(), [2])
@@ -117,21 +117,16 @@ class Chat(unittest.TestCase):
             self.assertEqual(c.execute('SELECT COUNT(*) FROM votes WHERE is_revoked=1').fetchone()[0], 1)
         self.assertEqual(self.sent, 1)
 
-    def test_skip_and_return_to_same_page(self):
+    def test_vote_and_return_to_same_page(self):
         with closing(run.db()) as c, c:
             c.executemany('INSERT INTO categories(name) VALUES(?)', [(str(i),) for i in range(2,14)])
             c.execute("INSERT INTO candidates(category_id,name) VALUES(11,'Eleven')")
-        for data in ['menu','m:1','c:11','s:11']:
-            self.click(data)
-        self.assertEqual(self.active(), [None])
-        self.assertIn('Пройдено 1 из 13', self.source['text'])
-        self.assertIn('c:11', self.controls())
-        self.assertNotIn('c:1', self.controls())
-        for data in ['c:11','p:11:0','v:11:0:3','ok:11:3']:
+        for data in ['menu','m:1','c:11','p:11:0','v:11:0:3','ok:11:3']:
             self.click(data)
         self.assertEqual(self.active(), [3])
         self.assertIn('Пройдено 1 из 13', self.source['text'])
         self.assertIn('c:11', self.controls())
+        self.assertNotIn('c:1', self.controls())
         self.assertEqual(self.source['reply_markup']['inline_keyboard'][0][0]['style'], 'success')
         self.assertEqual(self.sent, 1)
 
@@ -156,15 +151,94 @@ class Chat(unittest.TestCase):
         self.click('c:1')
         self.assertIn('недоступна',self.notices[-1])
 
-    def test_outdated_skip_never_erases_vote(self):
+    def test_removed_skip_callback_is_ignored(self):
         self.click('menu')
         self.click('c:1')
+        old = deepcopy(self.source)
         with closing(run.db()) as c, c:
             panel.modify(c, 'revote', {'value': True})
         with closing(run.db()) as c:
             voting.choose(c, self.uid, 'v', 1)
-        self.click('s:1')
+        self.click('s:1', old)
         self.assertEqual(self.active(), [1])
+
+    def test_proposal_mode_input_and_admin_counter(self):
+        with closing(run.db()) as c, c:
+            panel.modify(c, 'suggest', {'value': True})
+        for data in ['menu', 'c:1']:
+            self.click(data)
+        self.assertIn('sg:1', self.controls())
+        self.assertNotIn('p:1:0', self.controls())
+        self.click('sg:1')
+        self.assertIn('Напишите, кого вы предлагаете', self.source['text'])
+        self.assertEqual(self.controls(), ['back:1'])
+
+        def send(text):
+            with closing(run.db()) as c:
+                run.handle_update(c, {'message': {'from': {'id': 42},
+                                                  'chat': {'id': 42, 'type': 'private'},
+                                                  'text': text}})
+
+        send('   ')
+        self.assertIn('Введите название номинанта', self.source['text'])
+        self.assertEqual(self.controls(), ['back:1'])
+        send('И' * 101)
+        self.assertIn('не больше 100', self.source['text'])
+        self.assertEqual(self.controls(), ['back:1'])
+        send('  Иван   Петров ')
+        self.assertEqual(self.source['text'], 'Предложение отправлено')
+        self.assertEqual(self.controls(), ['menu'])
+        # The pending input is consumed: the next ordinary message is ignored.
+        before = self.source['text']
+        send('Ещё одно имя')
+        self.assertEqual(self.source['text'], before)
+        self.click('menu')
+        self.assertIn('c:1', self.controls())
+        with closing(run.db()) as c:
+            rows = c.execute('SELECT category_id,name,name_key FROM suggestions').fetchall()
+            self.assertEqual([tuple(row) for row in rows], [(1, 'Иван Петров', 'иван петров')])
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM suggestion_pending').fetchone()[0], 0)
+            # Runtime switch back restores voting immediately.
+            panel.modify(c, 'suggest', {'value': False})
+            c.commit()
+        self.click('c:1')
+        self.assertIn('p:1:0', self.controls())
+        self.assertNotIn('sg:1', self.controls())
+        with closing(run.db()) as c, c:
+            panel.modify(c, 'suggest', {'value': True})
+            for name in ('иван петров', 'Пётр', 'Пётр', 'Анна'):
+                c.execute('INSERT INTO suggestions(user_id,category_id,name,name_key) VALUES(?,?,?,?)',
+                          ('7', 1, name, name.casefold()))
+            for i in range(2, 5):
+                c.execute('INSERT INTO categories(name) VALUES(?)', (f'Категория {i}',))
+            c.execute("INSERT INTO suggestions(user_id,category_id,name,name_key) VALUES('8',2,'Анна','анна')")
+        with closing(run.db()) as c:
+            stats = panel.state(c)['suggestions']
+            self.assertEqual(stats, [
+                {'id': 1, 'name': 'Category',
+                 'names': ['Иван Петров', 'иван петров', 'Пётр', 'Пётр', 'Анна']},
+                {'id': 2, 'name': 'Категория 2', 'names': ['Анна']}])
+        self.assertEqual(self.sent, 1)
+
+    def test_proposal_prompt_keeps_nomination_media(self):
+        with closing(run.db()) as c, c:
+            c.execute("UPDATE categories SET media='/uploads/photo.jpg' WHERE id=1")
+            c.execute("UPDATE settings SET v='true' WHERE k='suggest_mode'")
+        with closing(run.db()) as c:
+            view, notice = voting.navigate(c, '99', 'sg:1', [[{'callback_data': 'sg:1'}]], bot_id='1')
+            self.assertEqual(notice, '')
+            self.assertEqual(view['photo'], '/uploads/photo.jpg')
+            with patch.object(run, 'api') as api:
+                api.return_value = True
+                update = {'callback_query': {
+                    'from': {'id': 99}, 'id': 'q', 'data': 'sg:1',
+                    'message': {'message_id': 5, 'chat': {'id': 99, 'type': 'private'},
+                                'photo': [{'file_id': 'x'}],
+                                'reply_markup': {'inline_keyboard': [
+                                    [{'text': 'Предложить', 'callback_data': 'sg:1'}]]}}}}
+                run.handle_update(c, update)
+                self.assertEqual(api.call_args.args[0], 'editMessageMedia')
+                self.assertEqual(api.call_args.kwargs['message_id'], 5)
 
     def test_unrelated_commands_and_groups(self):
         with closing(run.db()) as c:

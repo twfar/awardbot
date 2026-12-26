@@ -17,6 +17,8 @@ IDLE = 30 * 60
 LIFETIME = 8 * 3600
 WINDOW = 60
 MAX_FAILURES = 5
+MAX_BODY_BYTES = 65536
+MAX_UPLOAD_BODY_BYTES = 7 * 1024 * 1024  # 5 MiB image in Base64 plus the JSON envelope
 ALLOWED_HOSTS = {
     host.strip() for host in os.getenv('ALLOWED_HOSTS', 'panel.csproject.org').split(',')
     if host.strip()
@@ -56,30 +58,18 @@ class AdminServer(ThreadingHTTPServer):
         self.cookie = f'award_admin_{self.server_port}'
         print(f'Panel http://127.0.0.1:{self.server_port}/', flush=True)
 
-    def change(self, token, data):
-        if not all(isinstance(data.get(field), str) for field in ('current', 'new', 'confirm')):
-            return 400, None
-        if not data['new'].strip() or data['new'] != data['confirm'] or data['new'] == data['current']:
-            return 400, None
-        return self.login(data['current'], token, data['new'])
-
-    def login(self, password, token=None, new=None):
+    def login(self, password):
         with self.lock, closing(sqlite3.connect(AUTH)) as c, c:
             c.execute('BEGIN IMMEDIATE')
             salt, digest = c.execute('SELECT salt,digest FROM admin').fetchone()
             now = time.monotonic()
-            if new is not None and not self.valid_session(token, now, salt):
-                return 401, None
             while self.failures and self.failures[0] <= now - WINDOW:
                 self.failures.popleft()
             if len(self.failures) >= MAX_FAILURES:
                 return 429, None
             if not secrets.compare_digest(derive(password, salt), digest):
                 self.failures.append(now)
-                return (403 if new is not None else 401), None
-            if new is not None:
-                salt = write_password(c, new)
-                self.sessions.clear()
+                return 401, None
             self.failures.clear()
             self.sessions = {key: times for key, times in self.sessions.items()
                              if min(times[:2]) > now}
@@ -87,7 +77,7 @@ class AdminServer(ThreadingHTTPServer):
                 self.sessions.pop(next(iter(self.sessions)))
             token = secrets.token_urlsafe(32)
             self.sessions[token] = (now + LIFETIME, now + IDLE, salt)
-            return (200 if new is not None else 303), token
+            return 303, token
 
     def valid_session(self, token, now, salt):
         absolute, idle, version = self.sessions.get(token, (0, 0, None))
@@ -189,7 +179,8 @@ class AdminHandler(BaseHTTPRequestHandler):
             length = int(self.headers.get('Content-Length', '0'))
         except ValueError:
             return self.send_error(400)
-        if not 0 < length <= (1024 if self.path == '/login' else 65536):
+        limit = {'/login': 1024, '/api/upload': MAX_UPLOAD_BODY_BYTES}.get(self.path, MAX_BODY_BYTES)
+        if not 0 < length <= limit:
             return self.send_error(413)
         if self.path == '/login':
             if self.headers.get_content_type() != 'application/x-www-form-urlencoded':
